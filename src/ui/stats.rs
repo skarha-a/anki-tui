@@ -23,30 +23,60 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas::<2>(area);
 
     let collection = Paragraph::new(vec![
-        line("Decks", s.total_decks, Color::Cyan),
-        line("Notes", s.total_notes, Color::White),
-        line("Cards", s.total_cards, Color::White),
+        line(tr!("Mazzi", "Decks"), s.total_decks, Color::Cyan),
+        line(tr!("Note", "Notes"), s.total_notes, Color::White),
+        line(tr!("Carte", "Cards"), s.total_cards, Color::White),
         Line::from(""),
-        line("New", s.new_cards, Color::Blue),
-        line("Learning", s.learning_cards, Color::Yellow),
-        line("Review", s.review_cards, Color::Green),
-        line("Relearning", s.relearning_cards, Color::Magenta),
-        line("Suspended", s.suspended_cards, Color::Red),
-        line("Mature (≥21d)", s.mature_cards, Color::Cyan),
+        line(tr!("Nuove", "New"), s.new_cards, Color::Blue),
+        line(tr!("In corso", "Learning"), s.learning_cards, Color::Yellow),
+        line(tr!("Ripasso", "Review"), s.review_cards, Color::Green),
+        line(
+            tr!("Riapprendimento", "Relearning"),
+            s.relearning_cards,
+            Color::Magenta,
+        ),
+        line(tr!("Sospese", "Suspended"), s.suspended_cards, Color::Red),
+        line(
+            tr!("Mature (≥21 g)", "Mature (≥21d)"),
+            s.mature_cards,
+            Color::Cyan,
+        ),
     ])
-    .block(Block::default().borders(Borders::ALL).title(" Collection "));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(tr!(" Collezione ", " Collection ")),
+    );
     frame.render_widget(collection, chunks[0]);
 
     let activity = Paragraph::new(vec![
-        line("Reviews today", s.reviews_today, Color::Green),
-        line("Reviews (7d)", s.reviews_7d, Color::Green),
-        line("Reviews (30d)", s.reviews_30d, Color::Green),
+        line(
+            tr!("Ripassi di oggi", "Reviews today"),
+            s.reviews_today,
+            Color::Green,
+        ),
+        line(
+            tr!("Ripassi (7 g)", "Reviews (7d)"),
+            s.reviews_7d,
+            Color::Green,
+        ),
+        line(
+            tr!("Ripassi (30 g)", "Reviews (30d)"),
+            s.reviews_30d,
+            Color::Green,
+        ),
         Line::from(""),
         Line::from(Span::styled(
             if app.store.uses_official_backend() {
-                "Scheduler: official Anki backend"
+                tr!(
+                    "Programmazione: libreria di Anki",
+                    "Scheduler: official Anki backend"
+                )
             } else {
-                "Scheduler: offline rs-fsrs fallback"
+                tr!(
+                    "Programmazione: rs-fsrs, senza Anki",
+                    "Scheduler: offline rs-fsrs fallback"
+                )
             },
             Style::default().fg(Color::DarkGray),
         )),
@@ -59,7 +89,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::DarkGray),
         )),
     ])
-    .block(Block::default().borders(Borders::ALL).title(" Activity "));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(tr!(" Attività ", " Activity ")),
+    );
     frame.render_widget(activity, chunks[1]);
 }
 

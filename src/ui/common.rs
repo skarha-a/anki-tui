@@ -226,40 +226,113 @@ pub fn truncate(s: &str, max: usize) -> String {
 
 pub fn help_text() -> String {
     [
-        "Mazzi",
-        "  ↑/↓           scegli il mazzo",
-        "  Invio         apri, poi studia",
-        "  ←/→           chiudi / apri i sottomazzi",
-        "  a             aggiungi una nota (finestra)",
-        "  b             cerca tra le carte (finestra)",
-        "  s             statistiche",
-        "  y             sincronizza",
-        "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1, solo questo mazzo",
-        "  o             limiti giornalieri permanenti (preset)",
-        "  n / r / Canc  nuovo / rinomina / elimina mazzo",
-        "  Ctrl+z        annulla",
-        "  q             esci",
+        tr!("Mazzi", "Decks"),
+        tr!(
+            "  ↑/↓           scegli il mazzo",
+            "  ↑/↓           choose a deck"
+        ),
+        tr!(
+            "  Invio         apri, poi studia",
+            "  Enter         open, then study"
+        ),
+        tr!(
+            "  ←/→           chiudi / apri i sottomazzi",
+            "  ←/→           close / open subdecks"
+        ),
+        tr!(
+            "  a             aggiungi una nota (finestra)",
+            "  a             add a note (window)"
+        ),
+        tr!(
+            "  b             cerca tra le carte (finestra)",
+            "  b             browse the cards (window)"
+        ),
+        tr!("  s             statistiche", "  s             statistics"),
+        tr!("  y             sincronizza", "  y             sync"),
+        tr!(
+            "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1, solo questo mazzo",
+            "  Ctrl+↑ / ↓    new cards today +1 / -1, only this deck"
+        ),
+        tr!(
+            "  o             limiti giornalieri permanenti (preset)",
+            "  o             permanent daily limits (preset)"
+        ),
+        tr!(
+            "  ,             impostazioni: lingua",
+            "  ,             settings: language"
+        ),
+        tr!(
+            "  n / r / Canc  nuovo / rinomina / elimina mazzo",
+            "  n / r / Del   new / rename / delete deck"
+        ),
+        tr!("  Ctrl+z        annulla", "  Ctrl+z        undo"),
+        tr!("  q             esci", "  q             quit"),
         "",
-        "Studio",
-        "  → / ←         scopri il prossimo cloze / ricopri",
-        "  Invio, Spazio risposta, poi Good",
+        tr!("Studio", "Study"),
+        tr!(
+            "  → / ←         scopri il prossimo cloze / ricopri",
+            "  → / ←         reveal the next cloze / cover it again"
+        ),
+        tr!(
+            "  Invio, Spazio risposta, poi Good",
+            "  Enter, Space  answer, then Good"
+        ),
         "  1 2 3 4       Again / Hard / Good / Easy",
-        "  ↑ / ↓         scorri le carte lunghe",
-        "  Ctrl+z, u     annulla",
-        "  e             modifica la nota (finestra)",
-        "  b             mostra la carta nel browser (finestra)",
-        "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1",
-        "  m             riascolta l'audio",
-        "  d, Esc        torna ai mazzi",
+        tr!(
+            "  ↑ / ↓         scorri le carte lunghe",
+            "  ↑ / ↓         scroll long cards"
+        ),
+        tr!("  Ctrl+z, u     annulla", "  Ctrl+z, u     undo"),
+        tr!(
+            "  e             modifica la nota (finestra)",
+            "  e             edit the note (window)"
+        ),
+        tr!(
+            "  b             mostra la carta nel browser (finestra)",
+            "  b             show the card in the browser (window)"
+        ),
+        tr!(
+            "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1",
+            "  Ctrl+↑ / ↓    new cards today +1 / -1"
+        ),
+        tr!(
+            "  m             riascolta l'audio",
+            "  m             play the audio again"
+        ),
+        tr!(
+            "  d, Esc        torna ai mazzi",
+            "  d, Esc        back to the decks"
+        ),
         "",
-        "Finestre (si affiancano da sole)",
-        "  Modifica      si salva da sola; Esc salva e chiude",
-        "                Alt+C cloze · Alt+S stesso numero · F3 allega",
-        "                Ctrl+B I U · F7 F8 colori · Alt+H HTML · Alt+P anteprima",
-        "  Aggiungi      Ctrl+S o Ctrl+Invio aggiunge la nota",
-        "  Cerca         F10 menu · F1 tutti i tasti",
+        tr!(
+            "Finestre (si affiancano da sole)",
+            "Windows (each in its own terminal)"
+        ),
+        tr!(
+            "  Modifica      si salva da sola; Esc salva e chiude",
+            "  Edit          saves by itself; Esc saves and closes"
+        ),
+        tr!(
+            "                Alt+C cloze · Alt+S stesso numero · F3 allega",
+            "                Alt+C cloze · Alt+S same number · F3 attach"
+        ),
+        tr!(
+            "                Ctrl+B I U · F7 F8 colori · Alt+H HTML · Alt+P anteprima",
+            "                Ctrl+B I U · F7 F8 colours · Alt+H HTML · Alt+P preview"
+        ),
+        tr!(
+            "  Aggiungi      Ctrl+S o Ctrl+Invio aggiunge la nota",
+            "  Add           Ctrl+S or Ctrl+Enter adds the note"
+        ),
+        tr!(
+            "  Cerca         F10 menu · F1 tutti i tasti",
+            "  Browse        F10 menu · F1 all the keys"
+        ),
         "",
-        "Ctrl+C          esci da qualunque schermata",
+        tr!(
+            "Ctrl+C          esci da qualunque schermata",
+            "Ctrl+C          quit from any screen"
+        ),
     ]
     .join("\n")
 }

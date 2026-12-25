@@ -20,9 +20,12 @@ use unicode_width::UnicodeWidthChar;
 use super::common::{input_from_key, input_insert_text};
 use super::editor::{Editor, Handled};
 use super::face::{self, fg, FaceState, ACCENT, FAINT, ITALIC, LINE};
-use super::widgets::{matches, Entry, Form, Item, Menu, Page, Popup, Reply, PINK, SELECTED};
+use super::widgets::{
+    language_menu, matches, Entry, Form, Item, Menu, Page, Popup, Reply, PINK, SELECTED,
+};
 use super::window::{self, Target};
 use crate::anki_backend::request;
+use crate::lang::{keys, pick, Choice, Text};
 use crate::media_view::MediaSession;
 use crate::models::CardFace;
 
@@ -85,128 +88,403 @@ struct Preview {
 }
 
 /// Menu, text, shortcut, command. An empty command is a separator.
-type Command = (&'static str, &'static str, &'static str, &'static str);
+type Command = (Text, Text, &'static str, &'static str);
 
 const COMMANDS: &[Command] = &[
-    ("Modifica", "Annulla", "Ctrl+Z", "undo"),
-    ("Modifica", "Ripeti", "Ctrl+Maiusc+Z", "redo"),
-    ("Modifica", "", "", ""),
-    ("Modifica", "Seleziona tutto", "Ctrl+Alt+A", "select_all"),
-    ("Modifica", "Seleziona le note", "", "select_notes"),
-    ("Modifica", "Inverti la selezione", "Ctrl+Alt+S", "invert"),
-    ("Modifica", "", "", ""),
-    ("Modifica", "Crea un mazzo filtrato…", "Ctrl+G", "filtered"),
-    ("Modifica", "Salva questa ricerca…", "", "save_search"),
-    ("Modifica", "", "", ""),
-    ("Modifica", "Chiudi", "Ctrl+W", "close"),
-    ("Note", "Aggiungi note…", "Ctrl+E", "add"),
-    ("Note", "Crea una copia", "Ctrl+Alt+E", "copy"),
-    ("Note", "Duplica subito", "Alt+D", "duplicate"),
-    ("Note", "Esporta note…", "Ctrl+Maiusc+E", "export"),
-    ("Note", "", "", ""),
-    ("Note", "Aggiungi etichette…", "Ctrl+Maiusc+A", "add_tags"),
+    (["Modifica", "Edit"], ["Annulla", "Undo"], "Ctrl+Z", "undo"),
     (
-        "Note",
-        "Togli etichette…",
+        ["Modifica", "Edit"],
+        ["Ripeti", "Redo"],
+        "Ctrl+Maiusc+Z",
+        "redo",
+    ),
+    (["Modifica", "Edit"], ["", ""], "", ""),
+    (
+        ["Modifica", "Edit"],
+        ["Seleziona tutto", "Select all"],
+        "Ctrl+Alt+A",
+        "select_all",
+    ),
+    (
+        ["Modifica", "Edit"],
+        ["Seleziona le note", "Select notes"],
+        "",
+        "select_notes",
+    ),
+    (
+        ["Modifica", "Edit"],
+        ["Inverti la selezione", "Invert selection"],
+        "Ctrl+Alt+S",
+        "invert",
+    ),
+    (["Modifica", "Edit"], ["", ""], "", ""),
+    (
+        ["Modifica", "Edit"],
+        ["Crea un mazzo filtrato…", "Create filtered deck…"],
+        "Ctrl+G",
+        "filtered",
+    ),
+    (
+        ["Modifica", "Edit"],
+        ["Salva questa ricerca…", "Save this search…"],
+        "",
+        "save_search",
+    ),
+    (["Modifica", "Edit"], ["", ""], "", ""),
+    (["Modifica", "Edit"], ["Chiudi", "Close"], "Ctrl+W", "close"),
+    (
+        ["Note", "Notes"],
+        ["Aggiungi note…", "Add notes…"],
+        "Ctrl+E",
+        "add",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Crea una copia", "Create copy"],
+        "Ctrl+Alt+E",
+        "copy",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Duplica subito", "Duplicate at once"],
+        "Alt+D",
+        "duplicate",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Esporta note…", "Export notes…"],
+        "Ctrl+Maiusc+E",
+        "export",
+    ),
+    (["Note", "Notes"], ["", ""], "", ""),
+    (
+        ["Note", "Notes"],
+        ["Aggiungi etichette…", "Add tags…"],
+        "Ctrl+Maiusc+A",
+        "add_tags",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Togli etichette…", "Remove tags…"],
         "Ctrl+Alt+Maiusc+A",
         "remove_tags",
     ),
-    ("Note", "Togli le etichette inutilizzate", "", "clear_tags"),
-    ("Note", "Segna / togli il segno", "Ctrl+K", "mark"),
-    ("Note", "", "", ""),
-    ("Note", "Cambia tipo di nota…", "Ctrl+Maiusc+M", "notetype"),
-    ("Note", "Trova doppioni…", "", "duplicates"),
-    ("Note", "Trova e sostituisci…", "Ctrl+Alt+F", "replace"),
-    ("Note", "Gestisci tipi di nota…", "", "notetypes"),
-    ("Note", "", "", ""),
-    ("Note", "Elimina", "Ctrl+Canc", "delete"),
-    ("Carte", "Cambia mazzo…", "Ctrl+D", "deck"),
-    ("Carte", "", "", ""),
-    ("Carte", "Imposta scadenza…", "Ctrl+Maiusc+D", "due"),
-    ("Carte", "Valuta ora…", "Ctrl+Maiusc+G", "grade"),
-    ("Carte", "Riporta a nuove…", "Ctrl+Alt+N", "forget"),
     (
-        "Carte",
-        "Riposiziona le nuove…",
+        ["Note", "Notes"],
+        ["Togli le etichette inutilizzate", "Clear unused tags"],
+        "",
+        "clear_tags",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Segna / togli il segno", "Toggle mark"],
+        "Ctrl+K",
+        "mark",
+    ),
+    (["Note", "Notes"], ["", ""], "", ""),
+    (
+        ["Note", "Notes"],
+        ["Cambia tipo di nota…", "Change note type…"],
+        "Ctrl+Maiusc+M",
+        "notetype",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Trova doppioni…", "Find duplicates…"],
+        "",
+        "duplicates",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Trova e sostituisci…", "Find and replace…"],
+        "Ctrl+Alt+F",
+        "replace",
+    ),
+    (
+        ["Note", "Notes"],
+        ["Gestisci tipi di nota…", "Manage note types…"],
+        "",
+        "notetypes",
+    ),
+    (["Note", "Notes"], ["", ""], "", ""),
+    (
+        ["Note", "Notes"],
+        ["Elimina", "Delete"],
+        "Ctrl+Canc",
+        "delete",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Cambia mazzo…", "Change deck…"],
+        "Ctrl+D",
+        "deck",
+    ),
+    (["Carte", "Cards"], ["", ""], "", ""),
+    (
+        ["Carte", "Cards"],
+        ["Imposta scadenza…", "Set due date…"],
+        "Ctrl+Maiusc+D",
+        "due",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Valuta ora…", "Grade now…"],
+        "Ctrl+Maiusc+G",
+        "grade",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Riporta a nuove…", "Reset to new…"],
+        "Ctrl+Alt+N",
+        "forget",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Riposiziona le nuove…", "Reposition new cards…"],
         "Ctrl+Maiusc+S",
         "reposition",
     ),
-    ("Carte", "", "", ""),
-    ("Carte", "Sospendi / riattiva", "Ctrl+J", "suspend"),
+    (["Carte", "Cards"], ["", ""], "", ""),
     (
-        "Carte",
-        "Seppellisci / dissotterra",
+        ["Carte", "Cards"],
+        ["Sospendi / riattiva", "Toggle suspend"],
+        "Ctrl+J",
+        "suspend",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Seppellisci / dissotterra", "Toggle bury"],
         "Ctrl+Maiusc+J",
         "bury",
     ),
-    ("Carte", "", "", ""),
-    ("Carte", "Flag rossa", "Ctrl+1", "flag:1"),
-    ("Carte", "Flag arancione", "Ctrl+2", "flag:2"),
-    ("Carte", "Flag verde", "Ctrl+3", "flag:3"),
-    ("Carte", "Flag blu", "Ctrl+4", "flag:4"),
-    ("Carte", "Flag rosa", "Ctrl+5", "flag:5"),
-    ("Carte", "Flag turchese", "Ctrl+6", "flag:6"),
-    ("Carte", "Flag viola", "Ctrl+7", "flag:7"),
-    ("Carte", "", "", ""),
-    ("Carte", "Informazioni…", "Ctrl+Maiusc+I", "info"),
-    ("Vai", "Trova", "Ctrl+F", "find"),
+    (["Carte", "Cards"], ["", ""], "", ""),
     (
-        "Vai",
-        "Filtro della barra laterale",
+        ["Carte", "Cards"],
+        ["Flag rossa", "Red flag"],
+        "Ctrl+1",
+        "flag:1",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Flag arancione", "Orange flag"],
+        "Ctrl+2",
+        "flag:2",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Flag verde", "Green flag"],
+        "Ctrl+3",
+        "flag:3",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Flag blu", "Blue flag"],
+        "Ctrl+4",
+        "flag:4",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Flag rosa", "Pink flag"],
+        "Ctrl+5",
+        "flag:5",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Flag turchese", "Turquoise flag"],
+        "Ctrl+6",
+        "flag:6",
+    ),
+    (
+        ["Carte", "Cards"],
+        ["Flag viola", "Purple flag"],
+        "Ctrl+7",
+        "flag:7",
+    ),
+    (["Carte", "Cards"], ["", ""], "", ""),
+    (
+        ["Carte", "Cards"],
+        ["Informazioni…", "Info…"],
+        "Ctrl+Maiusc+I",
+        "info",
+    ),
+    (["Vai", "Go"], ["Trova", "Find"], "Ctrl+F", "find"),
+    (
+        ["Vai", "Go"],
+        ["Filtro della barra laterale", "Sidebar filter"],
         "Ctrl+Maiusc+F",
         "filter",
     ),
-    ("Vai", "Nota", "Ctrl+Maiusc+N", "note"),
-    ("Vai", "Elenco delle carte", "Ctrl+Maiusc+L", "list"),
-    ("Vai", "Barra laterale", "Ctrl+Maiusc+R", "sidebar"),
-    ("Vai", "", "", ""),
-    ("Vai", "Prima carta", "Home", "first"),
-    ("Vai", "Carta precedente", "Ctrl+P", "previous"),
-    ("Vai", "Carta successiva", "Ctrl+N", "next"),
-    ("Vai", "Ultima carta", "Fine", "last"),
-    ("Vista", "Mostra carte / note", "Ctrl+Alt+T", "mode"),
-    ("Vista", "Colonne…", "", "columns"),
-    ("Vista", "Anteprima", "Alt+P", "preview"),
-    ("Vista", "", "", ""),
+    (["Vai", "Go"], ["Nota", "Note"], "Ctrl+Maiusc+N", "note"),
     (
-        "Vista",
-        "Mostra o nascondi la barra laterale",
+        ["Vai", "Go"],
+        ["Elenco delle carte", "Card list"],
+        "Ctrl+Maiusc+L",
+        "list",
+    ),
+    (
+        ["Vai", "Go"],
+        ["Barra laterale", "Sidebar"],
+        "Ctrl+Maiusc+R",
+        "sidebar",
+    ),
+    (["Vai", "Go"], ["", ""], "", ""),
+    (
+        ["Vai", "Go"],
+        ["Prima carta", "First card"],
+        "Home",
+        "first",
+    ),
+    (
+        ["Vai", "Go"],
+        ["Carta precedente", "Previous card"],
+        "Ctrl+P",
+        "previous",
+    ),
+    (
+        ["Vai", "Go"],
+        ["Carta successiva", "Next card"],
+        "Ctrl+N",
+        "next",
+    ),
+    (["Vai", "Go"], ["Ultima carta", "Last card"], "Fine", "last"),
+    (
+        ["Vista", "View"],
+        ["Mostra carte / note", "Toggle cards / notes"],
+        "Ctrl+Alt+T",
+        "mode",
+    ),
+    (["Vista", "View"], ["Colonne…", "Columns…"], "", "columns"),
+    (
+        ["Vista", "View"],
+        ["Anteprima", "Preview"],
+        "Alt+P",
+        "preview",
+    ),
+    (["Vista", "View"], ["", ""], "", ""),
+    (
+        ["Vista", "View"],
+        [
+            "Mostra o nascondi la barra laterale",
+            "Show or hide the sidebar",
+        ],
         "Alt+B",
         "show_sidebar",
     ),
     (
-        "Vista",
-        "Mostra o nascondi l'editor",
+        ["Vista", "View"],
+        ["Mostra o nascondi l'editor", "Show or hide the editor"],
         "Alt+E",
         "show_editor",
     ),
-    ("Vista", "Editor sotto / a fianco", "Alt+L", "layout"),
-    ("FSRS", "Giorni leggeri della settimana…", "", "fsrs_week"),
-    ("FSRS", "Giorni leggeri in date precise…", "", "fsrs:dates"),
-    ("FSRS", "Applica ora i giorni leggeri", "", "fsrs:easy"),
-    ("FSRS", "", "", ""),
-    ("FSRS", "Ripianifica le carte recenti…", "", "fsrs:recent"),
-    ("FSRS", "Ripianifica tutto…", "", "fsrs:reschedule"),
-    ("FSRS", "Ripianifica le selezionate", "", "fsrs:selected"),
-    ("FSRS", "", "", ""),
-    ("FSRS", "Programma una pausa…", "", "fsrs:break"),
-    ("FSRS", "Rimanda…", "", "fsrs:postpone"),
-    ("FSRS", "Anticipa…", "", "fsrs:advance"),
-    ("FSRS", "Limita i ripassi al giorno…", "", "fsrs:flatten"),
-    ("FSRS", "Distanzia le carte sorelle…", "", "fsrs:disperse"),
-    ("Aiuto", "Tasti e ricerca", "F1", "help"),
+    (
+        ["Vista", "View"],
+        ["Editor sotto / a fianco", "Editor below / beside"],
+        "Alt+L",
+        "layout",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Giorni leggeri della settimana…", "Easy days of the week…"],
+        "",
+        "fsrs_week",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        [
+            "Giorni leggeri in date precise…",
+            "Easy days on specific dates…",
+        ],
+        "",
+        "fsrs:dates",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Applica ora i giorni leggeri", "Apply easy days now"],
+        "",
+        "fsrs:easy",
+    ),
+    (["FSRS", "FSRS"], ["", ""], "", ""),
+    (
+        ["FSRS", "FSRS"],
+        ["Ripianifica le carte recenti…", "Reschedule recent cards…"],
+        "",
+        "fsrs:recent",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Ripianifica tutto…", "Reschedule everything…"],
+        "",
+        "fsrs:reschedule",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Ripianifica le selezionate", "Reschedule selected cards"],
+        "",
+        "fsrs:selected",
+    ),
+    (["FSRS", "FSRS"], ["", ""], "", ""),
+    (
+        ["FSRS", "FSRS"],
+        ["Programma una pausa…", "Schedule a break…"],
+        "",
+        "fsrs:break",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Rimanda…", "Postpone…"],
+        "",
+        "fsrs:postpone",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Anticipa…", "Advance…"],
+        "",
+        "fsrs:advance",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Limita i ripassi al giorno…", "Limit reviews per day…"],
+        "",
+        "fsrs:flatten",
+    ),
+    (
+        ["FSRS", "FSRS"],
+        ["Distanzia le carte sorelle…", "Spread sibling cards…"],
+        "",
+        "fsrs:disperse",
+    ),
+    (
+        ["Aiuto", "Help"],
+        ["Tasti e ricerca", "Keys and search"],
+        "F1",
+        "help",
+    ),
+    (
+        ["Aiuto", "Help"],
+        ["Lingua · Language…", "Language · Lingua…"],
+        "",
+        "settings",
+    ),
 ];
 
-const MENUS: [&str; 7] = ["Modifica", "Note", "Carte", "Vai", "Vista", "FSRS", "Aiuto"];
+const MENUS: [Text; 7] = [
+    ["Modifica", "Edit"],
+    ["Note", "Notes"],
+    ["Carte", "Cards"],
+    ["Vai", "Go"],
+    ["Vista", "View"],
+    ["FSRS", "FSRS"],
+    ["Aiuto", "Help"],
+];
 
-const WEEK: [&str; 7] = [
-    "Lunedì",
-    "Martedì",
-    "Mercoledì",
-    "Giovedì",
-    "Venerdì",
-    "Sabato",
-    "Domenica",
+const WEEK: [Text; 7] = [
+    ["Lunedì", "Monday"],
+    ["Martedì", "Tuesday"],
+    ["Mercoledì", "Wednesday"],
+    ["Giovedì", "Thursday"],
+    ["Venerdì", "Friday"],
+    ["Sabato", "Saturday"],
+    ["Domenica", "Sunday"],
 ];
 
 /// Settings of the FSRS menu, as the helper reports them.
@@ -343,9 +621,7 @@ impl Browser {
             first: 0,
             pane: Pane::Table,
             tree: request("sidebar", json!({}))?,
-            open: ["Oggi", "Stato carta", "Mazzi", "Ricerche salvate"]
-                .map(String::from)
-                .into(),
+            open: open_at_first(),
             leaves: Vec::new(),
             leaf: 0,
             leaf_first: 0,
@@ -384,7 +660,11 @@ impl Browser {
     }
 
     pub fn title(&self) -> String {
-        format!("Anki · Cerca · {}", self.query.value())
+        trf!(
+            "Anki · Cerca · {}",
+            "Anki · Browse · {}",
+            self.query.value()
+        )
     }
 
     pub fn pictures(&self) -> Vec<(String, Rect)> {
@@ -436,7 +716,7 @@ impl Browser {
                 self.ids.clear();
                 self.selected.clear();
                 let text = format!("{error:#}").replace(['\u{2068}', '\u{2069}'], "");
-                self.status = format!("Ricerca: {text}");
+                self.status = trf!("Ricerca: {text}", "Search: {text}");
             }
         }
     }
@@ -455,6 +735,18 @@ impl Browser {
             }
         }
         self.moved = Some(Instant::now());
+    }
+
+    /// The language changed: everything that came already written is asked again.
+    pub fn translate(&mut self) {
+        self.popup = None;
+        self.status.clear();
+        self.open = open_at_first();
+        if let Ok(table) = request("browser_state", json!({})) {
+            self.table = table;
+        }
+        self.rows.clear();
+        self.refresh();
     }
 
     pub fn tick(&mut self) {
@@ -534,7 +826,7 @@ impl Browser {
                 true
             }
             Err(error) => {
-                self.status = format!("Nota non salvata: {error:#}");
+                self.status = trf!("Nota non salvata: {error:#}", "Note not saved: {error:#}");
                 false
             }
         }
@@ -738,38 +1030,60 @@ impl Browser {
         self.leaf = index;
         let mut entries = Vec::new();
         if !leaf.node.search.is_empty() {
-            entries.push(Entry::new("Cerca", "Invio", "leaf_search"));
             entries.push(Entry::new(
-                "Aggiungi alla ricerca (e)",
-                "Ctrl+clic",
+                tr!("Cerca", "Search"),
+                tr!("Invio", "Enter"),
+                "leaf_search",
+            ));
+            entries.push(Entry::new(
+                tr!("Aggiungi alla ricerca (e)", "Add to search (and)"),
+                tr!("Ctrl+clic", "Ctrl+click"),
                 "leaf_and",
             ));
             entries.push(Entry::new(
-                "Aggiungi alla ricerca (o)",
-                "Maiusc+clic",
+                tr!("Aggiungi alla ricerca (o)", "Add to search (or)"),
+                tr!("Maiusc+clic", "Shift+click"),
                 "leaf_or",
             ));
         }
         match leaf.node.kind.as_str() {
-            "deck" => entries.push(Entry::new("Rinomina il mazzo…", "", "leaf_rename_deck")),
+            "deck" => entries.push(Entry::new(
+                tr!("Rinomina il mazzo…", "Rename deck…"),
+                "",
+                "leaf_rename_deck",
+            )),
             "tag" => {
-                entries.push(Entry::new("Rinomina l'etichetta…", "", "leaf_rename_tag"));
-                entries.push(Entry::new("Elimina l'etichetta…", "", "leaf_delete_tag"));
+                entries.push(Entry::new(
+                    tr!("Rinomina l'etichetta…", "Rename tag…"),
+                    "",
+                    "leaf_rename_tag",
+                ));
+                entries.push(Entry::new(
+                    tr!("Elimina l'etichetta…", "Delete tag…"),
+                    "",
+                    "leaf_delete_tag",
+                ));
             }
-            "saved" => entries.push(Entry::new("Elimina la ricerca", "", "leaf_delete_search")),
-            "saved_root" => {
-                entries.push(Entry::new("Salva la ricerca attuale…", "", "save_search"))
-            }
+            "saved" => entries.push(Entry::new(
+                tr!("Elimina la ricerca", "Delete search"),
+                "",
+                "leaf_delete_search",
+            )),
+            "saved_root" => entries.push(Entry::new(
+                tr!("Salva la ricerca attuale…", "Save current search…"),
+                "",
+                "save_search",
+            )),
             "tag_root" => {
                 entries.push(Entry::new(
-                    "Togli le etichette inutilizzate",
+                    tr!("Togli le etichette inutilizzate", "Clear unused tags"),
                     "",
                     "clear_tags",
                 ));
             }
             "notetype" => {
                 entries.push(Entry::new(
-                    "Modelli delle carte…",
+                    tr!("Modelli delle carte…", "Card templates…"),
                     "",
                     format!("cards:{}", leaf.node.id),
                 ));
@@ -786,11 +1100,11 @@ impl Browser {
     // ---------------------------------------------------------------- commands
 
     fn open_menu(&mut self, index: usize) {
-        let name = MENUS[index];
+        let name = pick(MENUS[index]);
         let entries = COMMANDS
             .iter()
-            .filter(|c| c.0 == name)
-            .map(|c| Entry::new(c.1, c.2, c.3))
+            .filter(|c| c.0 == MENUS[index])
+            .map(|c| Entry::new(pick(c.1), keys(c.2), c.3))
             .collect();
         let at = self
             .menu_bar
@@ -851,72 +1165,72 @@ impl Browser {
         });
         let status: String = request("fsrs_tool", args)?;
         self.refresh();
-        self.status = format!("{status} · Ctrl+Z annulla");
+        self.status = trf!("{status} · Ctrl+Z annulla", "{status} · Ctrl+Z undoes");
         Ok(())
     }
 
     fn fsrs_form(&mut self, tool: &str) -> Result<()> {
         let info: Fsrs = request("fsrs_info", json!({}))?;
-        let all = "(tutti i mazzi)";
+        let all = tr!("(tutti i mazzi)", "(all decks)");
         let mut decks = vec![all.to_string()];
         decks.extend(self.names("decks"));
-        let deck = Item::choice("Mazzo", all, decks);
+        let deck = Item::choice(tr!("Mazzo", "Deck"), all, decks);
         let id = format!("fsrs:{tool}");
-        let undo = "Ctrl+Z annulla.";
+        let undo = tr!("Ctrl+Z annulla.", "Ctrl+Z undoes.");
         match tool {
             "easy" | "selected" => self.fsrs_tool(tool, &[])?,
             "dates" => self.form(
-                "Giorni leggeri in date precise",
+                tr!("Giorni leggeri in date precise", "Easy days on specific dates"),
                 &id,
-                vec![Item::text("Date", &info.dates.join(" "))],
-                &format!("Come 2027-01-15, separate da spazi. Le carte di quei giorni si spostano subito ai giorni vicini. {undo}"),
+                vec![Item::text(tr!("Date", "Dates"), &info.dates.join(" "))],
+                &trf!("Come 2027-01-15, separate da spazi. Le carte di quei giorni si spostano subito ai giorni vicini. {undo}", "Like 2027-01-15, separated by spaces. The cards of those days move to nearby days at once. {undo}"),
             ),
             "recent" => self.form(
-                "Ripianifica le carte recenti",
+                tr!("Ripianifica le carte recenti", "Reschedule recent cards"),
                 &id,
                 vec![deck],
-                &format!("Le carte ripassate negli ultimi {} giorni. {undo}", info.recent),
+                &trf!("Le carte ripassate negli ultimi {} giorni. {undo}", "The cards reviewed in the last {} days. {undo}", info.recent),
             ),
             "reschedule" => self.form(
-                "Ripianifica tutto",
+                tr!("Ripianifica tutto", "Reschedule everything"),
                 &id,
                 vec![deck],
-                &format!("Ricalcola la scadenza di tutte le carte: oggi possono diventarne molte. {undo}"),
+                &trf!("Ricalcola la scadenza di tutte le carte: oggi possono diventarne molte. {undo}", "Recalculates when every card is due: many may become due today. {undo}"),
             ),
             "break" => self.form(
-                "Programma una pausa",
+                tr!("Programma una pausa", "Schedule a break"),
                 &id,
                 vec![
-                    Item::text("Giorni di pausa", "3"),
-                    Item::text("Recupera in giorni", "7"),
+                    Item::text(tr!("Giorni di pausa", "Days of break"), "3"),
+                    Item::text(tr!("Recupera in giorni", "Catch up in days"), "7"),
                     deck,
                 ],
-                &format!("Sposta dopo la pausa anche le arretrate e quelle di oggi. {undo}"),
+                &trf!("Sposta dopo la pausa anche le arretrate e quelle di oggi. {undo}", "Overdue cards and those of today also move after the break. {undo}"),
             ),
             "postpone" | "advance" => {
                 let (title, safe) = if tool == "postpone" {
-                    ("Rimanda", info.postpone)
+                    (tr!("Rimanda", "Postpone"), info.postpone)
                 } else {
-                    ("Anticipa", info.advance)
+                    (tr!("Anticipa", "Advance"), info.advance)
                 };
                 self.form(
                     title,
                     &id,
-                    vec![Item::text("Quante carte", &safe.clamp(1, 10).to_string()), deck],
-                    &format!("Su tutti i mazzi, fino a {safe} carte senza rischi per la memoria. {undo}"),
+                    vec![Item::text(tr!("Quante carte", "How many cards"), &safe.clamp(1, 10).to_string()), deck],
+                    &trf!("Su tutti i mazzi, fino a {safe} carte senza rischi per la memoria. {undo}", "On all decks, up to {safe} cards without harm to your memory. {undo}"),
                 );
             }
             "flatten" => self.form(
-                "Limita i ripassi al giorno",
+                tr!("Limita i ripassi al giorno", "Limit reviews per day"),
                 &id,
-                vec![Item::text("Ripassi al giorno", "100"), deck],
-                &format!("Sposta avanti quelli in più. Può abbassare di molto la ritenzione. {undo}"),
+                vec![Item::text(tr!("Ripassi al giorno", "Reviews per day"), "100"), deck],
+                &trf!("Sposta avanti quelli in più. Può abbassare di molto la ritenzione. {undo}", "Moves the extra ones forward. It can lower retention a lot. {undo}"),
             ),
             "disperse" => self.form(
-                "Distanzia le carte sorelle",
+                tr!("Distanzia le carte sorelle", "Spread sibling cards"),
                 &id,
                 vec![deck],
-                &format!("Allontana tra loro le carte della stessa nota. {undo}"),
+                &trf!("Allontana tra loro le carte della stessa nota. {undo}", "Moves the cards of the same note away from each other. {undo}"),
             ),
             "week" => {
                 let entries = info
@@ -926,9 +1240,9 @@ impl Browser {
                         let light: Vec<String> = WEEK
                             .iter()
                             .zip(&p.days)
-                            .filter(|(_, load)| *load != "Normale")
+                            .filter(|(_, load)| *load != tr!("Normale", "Normal"))
                             .map(|(day, load)| {
-                                let day: String = day.chars().take(3).collect();
+                                let day: String = pick(*day).chars().take(3).collect();
                                 format!("{day} {}", load.to_lowercase())
                             })
                             .collect();
@@ -947,19 +1261,25 @@ impl Browser {
         let Some(found) = info.presets.iter().find(|p| p.id == preset) else {
             return Ok(());
         };
-        let loads = ["Normale", "Ridotto", "Minimo"].map(String::from).to_vec();
+        let loads = [
+            tr!("Normale", "Normal"),
+            tr!("Ridotto", "Reduced"),
+            tr!("Minimo", "Minimum"),
+        ]
+        .map(String::from)
+        .to_vec();
         let items = WEEK
             .iter()
             .zip(&found.days)
-            .map(|(day, load)| Item::choice(day, load, loads.clone()))
+            .map(|(day, load)| Item::choice(pick(*day), load, loads.clone()))
             .collect();
         let note = if info.balancer {
-            "Vale dai prossimi ripassi. Per spostare anche le carte già programmate: Applica ora i giorni leggeri."
+            tr!("Vale dai prossimi ripassi. Per spostare anche le carte già programmate: Applica ora i giorni leggeri.", "Counts from the next reviews. To move the cards already scheduled too: Apply easy days now.")
         } else {
-            "Il bilanciamento del carico è spento in Anki: finché lo è, questi giorni non contano."
+            tr!("Il bilanciamento del carico è spento in Anki: finché lo è, questi giorni non contano.", "The load balancer is off in Anki: until it is on, these days have no effect.")
         };
         self.form(
-            &format!("Giorni leggeri · {}", found.name),
+            &trf!("Giorni leggeri · {}", "Easy days · {}", found.name),
             &format!("fsrs_week:{preset}"),
             items,
             note,
@@ -969,8 +1289,8 @@ impl Browser {
 
     fn count(&self) -> String {
         match self.selected.len() {
-            1 => "1 selezionata".into(),
-            n => format!("{n} selezionate"),
+            1 => tr!("1 selezionata", "1 selected").into(),
+            n => trf!("{n} selezionate", "{n} selected"),
         }
     }
 
@@ -1026,18 +1346,18 @@ impl Browser {
             "cards" => window::open(Target::Cards(value.parse()?))?,
             "copy" => self.operation("copy", &[])?,
             "delete" => self.form(
-                "Elimina le note",
+                tr!("Elimina le note", "Delete notes"),
                 "delete",
                 Vec::new(),
-                &format!("{count}: le note e tutte le loro carte. Ctrl+Z annulla."),
+                &trf!("{count}: le note e tutte le loro carte. Ctrl+Z annulla.", "{count}: the notes and all their cards. Ctrl+Z undoes."),
             ),
             "add_tags" => {
                 let tags = self.names("tags");
-                self.form("Aggiungi etichette", "add_tags", vec![Item::tags("Etichette", tags)], &count);
+                self.form(tr!("Aggiungi etichette", "Add tags"), "add_tags", vec![Item::tags(tr!("Etichette", "Tags"), tags)], &count);
             }
             "remove_tags" => {
                 let tags = self.names("tags");
-                self.form("Togli etichette", "remove_tags", vec![Item::tags("Etichette", tags)], &count);
+                self.form(tr!("Togli etichette", "Remove tags"), "remove_tags", vec![Item::tags(tr!("Etichette", "Tags"), tags)], &count);
             }
             "deck" => {
                 let decks = self.names("decks");
@@ -1045,33 +1365,32 @@ impl Browser {
                     .editor
                     .as_ref()
                     .map_or(String::new(), |e| e.note.deck.clone());
-                self.form("Cambia mazzo", "deck", vec![Item::choice("Mazzo", &deck, decks)], &count);
+                self.form(tr!("Cambia mazzo", "Change deck"), "deck", vec![Item::choice(tr!("Mazzo", "Deck"), &deck, decks)], &count);
             }
             "due" => self.form(
-                "Imposta scadenza",
+                tr!("Imposta scadenza", "Set due date"),
                 "due",
-                vec![Item::text("Giorni", "")],
-                &format!(
-                    "{count}\n0 = oggi · 1 = domani · 3-7 = a caso tra 3 e 7 · 7! = cambia anche l'intervallo"
+                vec![Item::text(tr!("Giorni", "Days"), "")],
+                &trf!("{count}\n0 = oggi · 1 = domani · 3-7 = a caso tra 3 e 7 · 7! = cambia anche l'intervallo", "{count}\n0 = today · 1 = tomorrow · 3-7 = random between 3 and 7 · 7! = also changes the interval"
                 ),
             ),
             "forget" => self.form(
-                "Riporta a nuove",
+                tr!("Riporta a nuove", "Reset to new"),
                 "forget",
                 vec![
-                    Item::check("Rimetti nella posizione originale", true),
-                    Item::check("Azzera ripassi ed errori", false),
+                    Item::check(tr!("Rimetti nella posizione originale", "Restore original position"), true),
+                    Item::check(tr!("Azzera ripassi ed errori", "Reset review and lapse counts"), false),
                 ],
                 &count,
             ),
             "reposition" => self.form(
-                "Riposiziona le carte nuove",
+                tr!("Riposiziona le carte nuove", "Reposition new cards"),
                 "reposition",
                 vec![
-                    Item::text("Posizione iniziale", "0"),
-                    Item::text("Passo", "1"),
-                    Item::check("Ordine casuale", false),
-                    Item::check("Sposta le carte esistenti", false),
+                    Item::text(tr!("Posizione iniziale", "Start position"), "0"),
+                    Item::text(tr!("Passo", "Step"), "1"),
+                    Item::check(tr!("Ordine casuale", "Randomize order"), false),
+                    Item::check(tr!("Sposta le carte esistenti", "Shift position of existing cards"), false),
                 ],
                 &count,
             ),
@@ -1081,7 +1400,7 @@ impl Browser {
                     .enumerate()
                     .map(|(i, n)| Entry::new(*n, "", format!("give:{}", i + 1)))
                     .collect();
-                self.popup = Some(Popup::Menu(Menu::new("Valuta ora", entries)));
+                self.popup = Some(Popup::Menu(Menu::new(tr!("Valuta ora", "Grade now"), entries)));
             }
             "notetype" => {
                 let types = self.names("notetypes");
@@ -1090,38 +1409,38 @@ impl Browser {
                     .as_ref()
                     .map_or(String::new(), |e| e.note.notetype.clone());
                 self.form(
-                    "Cambia tipo di nota",
+                    tr!("Cambia tipo di nota", "Change note type"),
                     "notetype",
-                    vec![Item::choice("Nuovo tipo", &current, types)],
-                    &format!("{count}. I campi passano a quelli con lo stesso nome, poi in ordine.\nLa prossima sincronizzazione sarà completa."),
+                    vec![Item::choice(tr!("Nuovo tipo", "New type"), &current, types)],
+                    &trf!("{count}. I campi passano a quelli con lo stesso nome, poi in ordine.\nLa prossima sincronizzazione sarà completa.", "{count}. Fields go to those with the same name, then in order.\nThe next sync will be a full one."),
                 );
             }
             "notetypes" => {
                 let entries = self
                     .tree
                     .iter()
-                    .find(|n| n.label == "Tipi di nota")
+                    .find(|n| n.kind == "types_root")
                     .into_iter()
                     .flat_map(|n| &n.children)
-                    .map(|n| Entry::new(n.label.clone(), "modelli", format!("cards:{}", n.id)))
+                    .map(|n| Entry::new(n.label.clone(), tr!("modelli", "templates"), format!("cards:{}", n.id)))
                     .collect();
-                self.popup = Some(Popup::Menu(Menu::new("Tipi di nota", entries).filtered()));
+                self.popup = Some(Popup::Menu(Menu::new(tr!("Tipi di nota", "Note types"), entries).filtered()));
             }
             "replace" => {
-                let mut fields = vec!["(tutti i campi)".to_string()];
+                let mut fields = vec![tr!("(tutti i campi)", "(all fields)").to_string()];
                 if let Some(editor) = &self.editor {
                     fields.extend(editor.note.fields.iter().map(|f| f.name.clone()));
                 }
                 self.form(
-                    "Trova e sostituisci",
+                    tr!("Trova e sostituisci", "Find and replace"),
                     "replace",
                     vec![
-                        Item::text("Trova", ""),
-                        Item::text("Sostituisci con", ""),
-                        Item::choice("Campo", "(tutti i campi)", fields),
-                        Item::check("Espressione regolare", false),
-                        Item::check("Maiuscole e minuscole diverse", false),
-                        Item::check("Solo le note selezionate", true),
+                        Item::text(tr!("Trova", "Find"), ""),
+                        Item::text(tr!("Sostituisci con", "Replace with"), ""),
+                        Item::choice(tr!("Campo", "Field"), tr!("(tutti i campi)", "(all fields)"), fields),
+                        Item::check(tr!("Espressione regolare", "Regular expression"), false),
+                        Item::check(tr!("Maiuscole e minuscole diverse", "Match case"), false),
+                        Item::check(tr!("Solo le note selezionate", "Selected notes only"), true),
                     ],
                     &count,
                 );
@@ -1132,23 +1451,23 @@ impl Browser {
                 });
                 let first = fields.first().cloned().unwrap_or_default();
                 self.form(
-                    "Trova doppioni",
+                    tr!("Trova doppioni", "Find duplicates"),
                     "duplicates",
-                    vec![Item::choice("Campo", &first, fields), Item::text("Solo in", "")],
-                    "«Solo in» è una ricerca facoltativa, per esempio deck:Storia",
+                    vec![Item::choice(tr!("Campo", "Field"), &first, fields), Item::text(tr!("Solo in", "Only in"), "")],
+                    tr!("«Solo in» è una ricerca facoltativa, per esempio deck:Storia", "“Only in” is an optional search, for example deck:History"),
                 );
             }
             "find_nids" => self.set_query(format!("nid:{value}")),
             "filtered" => {
                 let query = self.query.value().to_string();
                 self.form(
-                    "Mazzo filtrato",
+                    tr!("Mazzo filtrato", "Filtered deck"),
                     "filtered",
                     vec![
-                        Item::text("Nome", "Mazzo filtrato"),
-                        Item::text("Ricerca", &query),
-                        Item::text("Carte al massimo", "100"),
-                        Item::check("Le risposte cambiano la programmazione", true),
+                        Item::text(tr!("Nome", "Name"), tr!("Mazzo filtrato", "Filtered deck")),
+                        Item::text(tr!("Ricerca", "Search"), &query),
+                        Item::text(tr!("Carte al massimo", "Card limit"), "100"),
+                        Item::check(tr!("Le risposte cambiano la programmazione", "Answers change the scheduling"), true),
                     ],
                     "",
                 );
@@ -1156,32 +1475,31 @@ impl Browser {
             "save_search" => {
                 let query = self.query.value().to_string();
                 self.form(
-                    "Salva la ricerca",
+                    tr!("Salva la ricerca", "Save search"),
                     "save_search",
-                    vec![Item::text("Nome", ""), Item::text("Ricerca", &query)],
+                    vec![Item::text(tr!("Nome", "Name"), ""), Item::text(tr!("Ricerca", "Search"), &query)],
                     "",
                 );
             }
             "export" => {
                 let home = dirs::home_dir().unwrap_or_default();
-                let path = home.join(format!(
-                    "note-{}.apkg",
+                let path = home.join(trf!("note-{}.apkg", "notes-{}.apkg",
                     chrono::Local::now().format("%Y%m%d-%H%M%S")
                 ));
                 self.form(
-                    "Esporta le note",
+                    tr!("Esporta le note", "Export notes"),
                     "export",
                     vec![
                         Item::text("File", &path.display().to_string()),
-                        Item::check("Con la programmazione", false),
+                        Item::check(tr!("Con la programmazione", "With scheduling"), false),
                     ],
-                    &format!("{count}\n.apkg con immagini e audio · .txt solo testo"),
+                    &trf!("{count}\n.apkg con immagini e audio · .txt solo testo", "{count}\n.apkg with pictures and audio · .txt text only"),
                 );
             }
             "info" => {
                 let args = json!({ "card_id": self.card_id() });
                 self.popup = Some(Popup::Page(Page {
-                    title: "Informazioni sulla carta".into(),
+                    title: tr!("Informazioni sulla carta", "Card info").into(),
                     lines: request("card_info", args)?,
                     scroll: 0,
                 }));
@@ -1260,7 +1578,7 @@ impl Browser {
                     self.table = request("browser_state", args)?;
                     self.search()?;
                 } else {
-                    self.status = "Questa colonna non si può ordinare".into();
+                    self.status = tr!("Questa colonna non si può ordinare", "This column cannot be sorted").into();
                 }
             }
             "preview" => {
@@ -1281,10 +1599,15 @@ impl Browser {
                     self.pane = Pane::Table;
                 }
             }
+            "settings" => self.popup = Some(Popup::Menu(language_menu())),
+            "language" => {
+                crate::lang::choose(Choice::parse(value))?;
+                self.translate();
+            }
             "layout" => self.beside = Some(!self.is_beside()),
             "help" => {
                 self.popup = Some(Popup::Page(Page {
-                    title: "Tasti e ricerca".into(),
+                    title: tr!("Tasti e ricerca", "Keys and search").into(),
                     lines: help(),
                     scroll: 0,
                 }));
@@ -1301,16 +1624,16 @@ impl Browser {
                     "leaf_rename_deck" => {
                         let full = leaf.path.replace('\u{1f}', "::");
                         let full = full.split_once("::").map_or("", |p| p.1).to_string();
-                        let items = vec![Item::text("Nome completo", &full)];
-                        self.form("Rinomina il mazzo", &format!("rename_deck:{id}"), items, "");
+                        let items = vec![Item::text(tr!("Nome completo", "Full name"), &full)];
+                        self.form(tr!("Rinomina il mazzo", "Rename deck"), &format!("rename_deck:{id}"), items, "");
                     }
                     "leaf_rename_tag" => {
-                        let items = vec![Item::text("Nome completo", &id)];
-                        self.form("Rinomina l'etichetta", &format!("rename_tag:{id}"), items, "");
+                        let items = vec![Item::text(tr!("Nome completo", "Full name"), &id)];
+                        self.form(tr!("Rinomina l'etichetta", "Rename tag"), &format!("rename_tag:{id}"), items, "");
                     }
                     "leaf_delete_tag" => {
-                        let text = format!("«{id}» verrà tolta da tutte le note. Ctrl+Z annulla.");
-                        self.form("Elimina l'etichetta", &format!("delete_tag:{id}"), vec![], &text);
+                        let text = trf!("«{id}» verrà tolta da tutte le note. Ctrl+Z annulla.", "“{id}” will be removed from all notes. Ctrl+Z undoes.");
+                        self.form(tr!("Elimina l'etichetta", "Delete tag"), &format!("delete_tag:{id}"), vec![], &text);
                     }
                     _ => self.operation("delete_search", &[&id])?,
                 }
@@ -1331,7 +1654,7 @@ impl Browser {
                 Entry::new(label, "", format!("column:{}", c.key))
             })
             .collect();
-        let menu = Menu::new("Colonne", entries).select(&format!("column:{at}"));
+        let menu = Menu::new(tr!("Colonne", "Columns"), entries).select(&format!("column:{at}"));
         self.popup = Some(Popup::Menu(menu));
     }
 
@@ -1352,22 +1675,30 @@ impl Browser {
                 let args = json!({ "field": values[0], "search": values[1] });
                 let groups: Vec<Group> = request("duplicates", args)?;
                 if groups.is_empty() {
-                    self.status = "Nessun doppione".into();
+                    self.status = tr!("Nessun doppione", "No duplicates").into();
                     return Ok(());
                 }
                 let join =
                     |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
                 let every: Vec<i64> = groups.iter().flat_map(|g| g.nids.clone()).collect();
                 let mut entries = vec![Entry::new(
-                    format!("Mostrali tutti ({} note)", every.len()),
+                    trf!(
+                        "Mostrali tutti ({} note)",
+                        "Show them all ({} notes)",
+                        every.len()
+                    ),
                     "",
                     format!("find_nids:{}", join(&every)),
                 )];
                 entries.extend(groups.iter().map(|g| {
-                    let hint = format!("{} note", g.nids.len());
+                    let hint = trf!("{} note", "{} notes", g.nids.len());
                     Entry::new(g.text.clone(), hint, format!("find_nids:{}", join(&g.nids)))
                 }));
-                let title = format!("{} gruppi di doppioni", groups.len());
+                let title = trf!(
+                    "{} gruppi di doppioni",
+                    "{} groups of duplicates",
+                    groups.len()
+                );
                 self.popup = Some(Popup::Menu(Menu::new(&title, entries).filtered()));
             }
             "fsrs" => self.fsrs_tool(target, &all)?,
@@ -1383,7 +1714,7 @@ impl Browser {
     fn attempt(&mut self, result: Result<()>) {
         if let Err(error) = result {
             let text = format!("{error:#}").replace(['\u{2068}', '\u{2069}'], "");
-            self.status = format!("Errore: {text}");
+            self.status = trf!("Errore: {text}", "Error: {text}");
         }
     }
 
@@ -1394,7 +1725,7 @@ impl Browser {
         if let Some(popup) = self.popup.as_mut() {
             // Left and right go from menu to menu.
             let bar = match popup {
-                Popup::Menu(menu) => MENUS.iter().position(|m| *m == menu.title),
+                Popup::Menu(menu) => MENUS.iter().position(|m| pick(*m) == menu.title),
                 _ => None,
             };
             if let (Some(index), KeyCode::Left | KeyCode::Right) = (bar, key.code) {
@@ -1769,13 +2100,13 @@ impl Browser {
     /// Right click on a row: cards and notes commands together.
     fn table_menu(&mut self, at: Position) {
         let mut entries = Vec::new();
-        for menu in ["Carte", "Note"] {
-            entries.push(Entry::new(menu, "", ""));
+        for menu in [["Carte", "Cards"], ["Note", "Notes"]] {
+            entries.push(Entry::new(pick(menu), "", ""));
             entries.extend(
                 COMMANDS
                     .iter()
                     .filter(|c| c.0 == menu && !c.3.is_empty())
-                    .map(|c| Entry::new(c.1, c.2, c.3)),
+                    .map(|c| Entry::new(pick(c.1), keys(c.2), c.3)),
             );
         }
         self.popup = Some(Popup::Menu(
@@ -1792,7 +2123,10 @@ impl Browser {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, media: &mut MediaSession) {
         if area.width < 40 || area.height < 12 {
-            frame.render_widget(Line::raw("Finestra troppo piccola"), area);
+            frame.render_widget(
+                Line::raw(tr!("Finestra troppo piccola", "Window too small")),
+                area,
+            );
             return;
         }
         self.draw_menu_bar(frame, Rect { height: 1, ..area });
@@ -1882,7 +2216,7 @@ impl Browser {
                 editor_state.draw(frame, editor, media, active);
             } else {
                 frame.render_widget(
-                    Line::styled(" Nessuna nota", fg(FAINT)),
+                    Line::styled(tr!(" Nessuna nota", " No note"), fg(FAINT)),
                     Rect {
                         height: 1,
                         ..editor
@@ -1901,7 +2235,7 @@ impl Browser {
         self.menu_bar.clear();
         let mut x = area.x;
         let mut spans = Vec::new();
-        for (index, name) in MENUS.iter().enumerate() {
+        for (index, name) in MENUS.iter().map(|m| pick(*m)).enumerate() {
             let width = name.chars().count() as u16 + 2;
             self.menu_bar.push((Rect::new(x, area.y, width, 1), index));
             spans.push(Span::styled(format!(" {name} "), fg(ITALIC)));
@@ -1918,7 +2252,10 @@ impl Browser {
         let scroll = self.query.visual_scroll(room.max(1));
         let shown: String = self.query.value().chars().skip(scroll).take(room).collect();
         let text = if shown.is_empty() && !focused {
-            Span::styled("cerca (sintassi di Anki) · F1", fg(FAINT))
+            Span::styled(
+                tr!("cerca (sintassi di Anki) · F1", "search (Anki syntax) · F1"),
+                fg(FAINT),
+            )
         } else {
             let style = if focused && self.replace {
                 Style::default().bg(SELECTED)
@@ -1943,7 +2280,7 @@ impl Browser {
         let focused = self.pane == Pane::Sidebar && self.popup.is_none();
         let typing = focused && self.filtering;
         let text = if self.filter.value().is_empty() && !typing {
-            Span::styled("filtro", fg(FAINT))
+            Span::styled(tr!("filtro", "filter"), fg(FAINT))
         } else {
             Span::raw(self.filter.value())
         };
@@ -2082,15 +2419,19 @@ impl Browser {
     }
 
     fn draw_status(&self, frame: &mut Frame, area: Rect) {
-        let kind = if self.table.notes { "note" } else { "carte" };
+        let kind = if self.table.notes {
+            tr!("note", "notes")
+        } else {
+            tr!("carte", "cards")
+        };
         let place = format!("{} {kind} · {} ", self.ids.len(), self.count());
         let room = (area.width as usize).saturating_sub(place.chars().count());
         let left = if self.status.is_empty() {
             let hint = match self.pane {
-                Pane::Query => " Invio cerca · ↓ elenco · Tab avanti",
-                Pane::Sidebar => " Invio cerca · Ctrl+Invio aggiunge · ←/→ chiudi/apri · Spazio menu · / filtro",
-                Pane::Table => " Invio modifica · / cerca · ← barra · Maiusc+↑/↓ seleziona · F10 menu · Esc chiudi",
-                Pane::Editor => " Esc torna all'elenco",
+                Pane::Query => tr!(" Invio cerca · ↓ elenco · Tab avanti", " Enter searches · ↓ list · Tab next"),
+                Pane::Sidebar => tr!(" Invio cerca · Ctrl+Invio aggiunge · ←/→ chiudi/apri · Spazio menu · / filtro", " Enter searches · Ctrl+Enter adds · ←/→ close/open · Space menu · / filter"),
+                Pane::Table => tr!(" Invio modifica · / cerca · ← barra · Maiusc+↑/↓ seleziona · F10 menu · Esc chiudi", " Enter edits · / search · ← sidebar · Shift+↑/↓ selects · F10 menu · Esc closes"),
+                Pane::Editor => tr!(" Esc torna all'elenco", " Esc back to the list"),
             };
             Span::styled(fit(hint, room), fg(FAINT))
         } else {
@@ -2103,37 +2444,94 @@ impl Browser {
     }
 }
 
+/// Branches of the sidebar open at the start.
+fn open_at_first() -> HashSet<String> {
+    [
+        tr!("Oggi", "Today"),
+        tr!("Stato carta", "Card state"),
+        tr!("Mazzi", "Decks"),
+        tr!("Ricerche salvate", "Saved searches"),
+    ]
+    .map(String::from)
+    .into()
+}
+
 fn help() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for menu in MENUS {
-        out.push(menu.to_uppercase());
+        out.push(pick(menu).to_uppercase());
         for command in COMMANDS.iter().filter(|c| c.0 == menu && !c.2.is_empty()) {
-            out.push(format!("  {:<22}{}", command.2, command.1));
+            out.push(format!("  {:<22}{}", keys(command.2), pick(command.1)));
         }
         out.push(String::new());
     }
     out.extend(
         [
-            "NOTA",
-            "  Ctrl+B / I / U        grassetto, corsivo, sottolineato",
-            "  Alt+↑ / Alt+↓         apice, pedice",
-            "  F7 / F8               ultimo colore, scegli il colore",
-            "  Ctrl+R                togli la formattazione",
-            "  Alt+C / Alt+S         cloze con numero nuovo, con lo stesso numero",
-            "  F3 / F5               allega un file, registra",
-            "  Ctrl+T                formule",
-            "  Alt+H                 codice HTML",
-            "  Alt+P                 anteprima",
+            tr!("NOTA", "NOTE"),
+            tr!(
+                "  Ctrl+B / I / U        grassetto, corsivo, sottolineato",
+                "  Ctrl+B / I / U        bold, italic, underline"
+            ),
+            tr!(
+                "  Alt+↑ / Alt+↓         apice, pedice",
+                "  Alt+↑ / Alt+↓         superscript, subscript"
+            ),
+            tr!(
+                "  F7 / F8               ultimo colore, scegli il colore",
+                "  F7 / F8               last colour, choose the colour"
+            ),
+            tr!(
+                "  Ctrl+R                togli la formattazione",
+                "  Ctrl+R                remove formatting"
+            ),
+            tr!(
+                "  Alt+C / Alt+S         cloze con numero nuovo, con lo stesso numero",
+                "  Alt+C / Alt+S         cloze with a new number, with the same number"
+            ),
+            tr!(
+                "  F3 / F5               allega un file, registra",
+                "  F3 / F5               attach a file, record"
+            ),
+            tr!(
+                "  Ctrl+T                formule",
+                "  Ctrl+T                formulas"
+            ),
+            tr!(
+                "  Alt+H                 codice HTML",
+                "  Alt+H                 HTML code"
+            ),
+            tr!(
+                "  Alt+P                 anteprima",
+                "  Alt+P                 preview"
+            ),
             "",
-            "RICERCA",
-            "  parola parola         entrambe     parola or parola   una delle due",
-            "  -parola               senza        \"due parole\"       insieme",
-            "  deck:nome             mazzo        tag:nome           etichetta",
+            tr!("RICERCA", "SEARCH"),
+            tr!(
+                "  parola parola         entrambe     parola or parola   una delle due",
+                "  word word             both         word or word       either one"
+            ),
+            tr!(
+                "  -parola               senza        \"due parole\"       insieme",
+                "  -word                 without      \"two words\"        together"
+            ),
+            tr!(
+                "  deck:nome             mazzo        tag:nome           etichetta",
+                "  deck:name             deck         tag:name           tag"
+            ),
             "  is:due is:new is:suspended is:learn is:review is:buried",
-            "  flag:1                contrassegno rated:7:1          sbagliate in 7 giorni",
-            "  added:7 edited:7      ultimi giorni",
+            tr!(
+                "  flag:1                contrassegno rated:7:1          sbagliate in 7 giorni",
+                "  flag:1                flag         rated:7:1          failed in 7 days"
+            ),
+            tr!(
+                "  added:7 edited:7      ultimi giorni",
+                "  added:7 edited:7      last days"
+            ),
             "  prop:ivl>=21          prop:lapses>3   prop:due=1    prop:reps<10",
-            "  Campo:testo           campo preciso    re:espressione  regolare",
+            tr!(
+                "  Campo:testo           campo preciso    re:espressione  regolare",
+                "  Field:text            one field    re:expression      regular expression"
+            ),
         ]
         .map(String::from),
     );

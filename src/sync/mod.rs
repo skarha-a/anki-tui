@@ -72,7 +72,7 @@ pub fn full_download(
     );
     paths::mark_official_ready(&health.anki_version)?;
     Ok(SyncResult {
-        message: format_full("Full download", &output),
+        message: format_full(tr!("Scaricamento completo", "Full download"), &output),
         requires_user_action: false,
     })
 }
@@ -86,7 +86,7 @@ pub fn full_upload(
     let output = crate::anki_backend::full_upload(&auth, on_progress)?;
     save_new_endpoint(&mut auth, &output.new_endpoint)?;
     Ok(SyncResult {
-        message: format_full("Full upload", &output),
+        message: format_full(tr!("Caricamento completo", "Full upload"), &output),
         requires_user_action: false,
     })
 }
@@ -104,34 +104,34 @@ pub fn normal_sync(
         "no_changes" => {
             let media = output.media.as_ref().map(format_media).unwrap_or_default();
             if output.server_message.is_empty() {
-                (format!("Official sync complete{media}"), false)
+                (trf!("Sincronizzazione completata{media}", "Official sync complete{media}"), false)
             } else {
                 (
-                    format!("Official sync complete · {}{media}", output.server_message),
+                    trf!("Sincronizzazione completata · {}{media}", "Official sync complete · {}{media}", output.server_message),
                     false,
                 )
             }
         }
         "full_download" => (
-            "Anki requires a full download. Verify AnkiWeb is correct, then press F2.".into(),
+            tr!("Anki richiede uno scaricamento completo. Controlla che AnkiWeb sia giusto, poi premi F2.", "Anki requires a full download. Verify AnkiWeb is correct, then press F2.").into(),
             true,
         ),
         "full_upload" => (
-            "Anki requires a full upload. Press F3 only if this TUI collection is authoritative."
+            tr!("Anki richiede un caricamento completo. Premi F3 solo se la collezione giusta è questa.", "Anki requires a full upload. Press F3 only if this TUI collection is authoritative.")
                 .into(),
             true,
         ),
         "full_sync" => (
-            "Anki found a conflict. Choose F2 (keep AnkiWeb) or F3 (keep this collection).".into(),
+            tr!("Anki ha trovato un conflitto. Scegli F2 (tieni AnkiWeb) o F3 (tieni questa collezione).", "Anki found a conflict. Choose F2 (keep AnkiWeb) or F3 (keep this collection).").into(),
             true,
         ),
         "normal_sync" => (
-            "Anki returned an unexpected intermediate sync state; no completion was assumed."
+            tr!("Anki ha dato una risposta intermedia inattesa: la sincronizzazione non è considerata completa.", "Anki returned an unexpected intermediate sync state; no completion was assumed.")
                 .into(),
             true,
         ),
         other => (
-            format!("Anki returned an unknown sync requirement: {other}"),
+            trf!("Anki ha chiesto qualcosa di sconosciuto: {other}", "Anki returned an unknown sync requirement: {other}"),
             true,
         ),
     };
@@ -148,13 +148,18 @@ pub fn media_only_sync(
     let auth = require_auth()?;
     let media = crate::anki_backend::media_sync(&auth, on_progress)?;
     Ok(SyncResult {
-        message: format!("Official media sync complete{}", format_media(&media)),
+        message: trf!(
+            "Immagini e audio sincronizzati{}",
+            "Official media sync complete{}",
+            format_media(&media)
+        ),
         requires_user_action: false,
     })
 }
 
 fn format_full(label: &str, output: &FullSyncOutput) -> String {
-    format!(
+    trf!(
+        "{label} · {} carte{}",
         "{label} · {} cards{}",
         output.cards,
         format_media(&output.media)
@@ -165,22 +170,41 @@ fn format_media(media: &MediaProgress) -> String {
     if media.added.is_empty() && media.removed.is_empty() && media.checked.is_empty() {
         String::new()
     } else {
-        format!(
+        trf!(
+            " · file aggiunti {} tolti {} controllati {}",
             " · media added {} removed {} checked {}",
-            media.added, media.removed, media.checked
+            media.added,
+            media.removed,
+            media.checked
         )
     }
 }
 
 pub fn auth_status() -> String {
     let collection: String = if paths::official_ready() && !crate::anki_backend::available() {
-        "official collection present, but the Anki Python package is unavailable".into()
+        tr!(
+            "la collezione c'è, ma manca la libreria Python di Anki",
+            "official collection present, but the Anki Python package is unavailable"
+        )
+        .into()
     } else if paths::official_ready() {
-        "official Anki collection ready".into()
+        tr!(
+            "collezione di Anki pronta",
+            "official Anki collection ready"
+        )
+        .into()
     } else if paths::anki2_exists() {
-        "legacy shadow blocked (fresh F2 download required)".into()
+        tr!(
+            "vecchia copia bloccata (serve scaricare di nuovo con F2)",
+            "legacy shadow blocked (fresh F2 download required)"
+        )
+        .into()
     } else {
-        "official collection not initialized (F2 download required)".into()
+        tr!(
+            "collezione non ancora creata (scaricala con F2)",
+            "official collection not initialized (F2 download required)"
+        )
+        .into()
     };
     match load_auth() {
         Ok(Some(auth)) => {
@@ -189,9 +213,18 @@ pub fn auth_status() -> String {
             } else {
                 &auth.endpoint
             };
-            format!("Signed in · {endpoint} · {collection}")
+            trf!(
+                "Accesso fatto · {endpoint} · {collection}",
+                "Signed in · {endpoint} · {collection}"
+            )
         }
-        Ok(None) => format!("Not signed in · {collection}"),
-        Err(error) => format!("Auth error: {error} · {collection}"),
+        Ok(None) => trf!(
+            "Accesso non fatto · {collection}",
+            "Not signed in · {collection}"
+        ),
+        Err(error) => trf!(
+            "Errore di accesso: {error} · {collection}",
+            "Auth error: {error} · {collection}"
+        ),
     }
 }

@@ -1,3 +1,6 @@
+#[macro_use]
+mod lang;
+
 mod anki_backend;
 mod db;
 mod media_import;
@@ -20,6 +23,7 @@ use crate::ui::window::{enter_terminal, leave_terminal, show_here, take_here, wi
 use crate::ui::{App, PendingExternal, Screen};
 
 fn main() -> Result<()> {
+    lang::follow();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(target) = Target::parse(&arguments) {
         return ui::window::run(target);
@@ -29,9 +33,10 @@ fn main() -> Result<()> {
     let mut app = App::new(store, scheduler).map_err(|error| {
         let text = format!("{error:#}");
         if text.contains("already open") || text.contains("locked") {
-            anyhow::anyhow!(
-                "Anki è aperto e sta usando la collezione: chiudilo e rilancia anki-tui"
-            )
+            anyhow::anyhow!(tr!(
+                "Anki è aperto e sta usando la collezione: chiudilo e rilancia anki-tui",
+                "Anki is open and is using the collection: close it and start anki-tui again"
+            ))
         } else {
             error
         }
@@ -96,7 +101,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
                     } else {
                         // A failed action (bad search, helper error) must not close the program.
                         if let Err(error) = app.handle_key(key) {
-                            app.status = format!("Errore: {error:#}");
+                            app.status = trf!("Errore: {error:#}", "Error: {error:#}");
                         }
                     }
                     // One key, one frame: what the next key does may depend on it.
@@ -139,10 +144,13 @@ fn run_external(
             app.media.init_picker();
             match result {
                 Ok(Some(fname)) => {
-                    app.status = format!("Inserted <img src=\"{fname}\">");
+                    app.status = trf!(
+                        "Inserita <img src=\"{fname}\">",
+                        "Inserted <img src=\"{fname}\">"
+                    );
                 }
                 Ok(None) => {
-                    app.status = "Image pick cancelled".into();
+                    app.status = tr!("Nessuna immagine scelta", "Image pick cancelled").into();
                 }
                 Err(e) => {
                     app.status = format!("{e:#}");

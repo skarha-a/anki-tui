@@ -89,8 +89,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     match key.code {
         KeyCode::Esc => {
             if crate::sync::paths::migration_required() {
-                app.sync_log = "Legacy shadow is blocked. Confirm Desktop uploaded the correct data to AnkiWeb, then press F2.".into();
-                app.status = "Fresh F2 download required before opening decks".into();
+                app.sync_log = tr!("Vecchia copia bloccata. Controlla che Anki abbia caricato i dati giusti su AnkiWeb, poi premi F2.", "Legacy shadow is blocked. Confirm Desktop uploaded the correct data to AnkiWeb, then press F2.").into();
+                app.status = tr!(
+                    "Prima di aprire i mazzi serve scaricare di nuovo con F2",
+                    "Fresh F2 download required before opening decks"
+                )
+                .into();
             } else {
                 app.screen = Screen::DeckBrowser;
                 app.refresh_decks()?;
@@ -104,14 +108,22 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::F(1) => do_login(app),
         KeyCode::F(2) | KeyCode::F(3) if crate::sync::paths::profile_dir().is_some() => {
-            app.sync_log = "Collezione del desktop: la sync completa (F2/F3) falla da Anki.".into();
+            app.sync_log = tr!(
+                "Collezione del desktop: la sync completa (F2/F3) falla da Anki.",
+                "Desktop collection: do the full sync (F2/F3) from Anki."
+            )
+            .into();
         }
         KeyCode::F(2) => start_job(app, SyncJob::FullDownload),
         KeyCode::F(3) => start_job(app, SyncJob::FullUpload),
         KeyCode::F(4) => {
             crate::sync::logout()?;
-            app.sync_log = "Signed out".into();
-            app.status = "AnkiWeb credentials cleared".into();
+            app.sync_log = tr!("Accesso tolto", "Signed out").into();
+            app.status = tr!(
+                "Credenziali di AnkiWeb cancellate",
+                "AnkiWeb credentials cleared"
+            )
+            .into();
         }
         KeyCode::F(5) => start_job(app, SyncJob::Incremental),
         KeyCode::F(6) => start_job(app, SyncJob::Media),
@@ -134,7 +146,11 @@ fn do_login(app: &mut App) {
     let user = app.sync_user.value().trim().to_string();
     let pass = app.sync_pass.value().to_string();
     if user.is_empty() || pass.is_empty() {
-        app.sync_log = "Enter AnkiWeb email and password".into();
+        app.sync_log = tr!(
+            "Scrivi email e password di AnkiWeb",
+            "Enter AnkiWeb email and password"
+        )
+        .into();
         return;
     }
     start_job(app, SyncJob::Login { user, pass });
@@ -178,19 +194,22 @@ fn run_job(job: SyncJob, sender: &mpsc::Sender<SyncTaskMessage>) -> Result<SyncO
                     let _ = sender.send(SyncTaskMessage::Progress(progress));
                 }) {
                     Ok(result) => Ok(SyncOutcome {
-                        message: format!("Signed in · {}", result.message),
+                        message: trf!("Accesso fatto · {}", "Signed in · {}", result.message),
                         refresh_decks: true,
                         requires_user_action: result.requires_user_action,
                     }),
                     Err(error) => Ok(SyncOutcome {
-                        message: format!("Signed in; initial sync failed: {error:#}"),
+                        message: trf!(
+                            "Accesso fatto; prima sincronizzazione non riuscita: {error:#}",
+                            "Signed in; initial sync failed: {error:#}"
+                        ),
                         refresh_decks: false,
                         requires_user_action: true,
                     }),
                 }
             } else {
                 Ok(SyncOutcome {
-                    message: "Signed in · upload the known-good Desktop collection to AnkiWeb, then press F2 for a fresh official download".into(),
+                    message: tr!("Accesso fatto · carica da Anki la collezione giusta su AnkiWeb, poi premi F2 per scaricarla", "Signed in · upload the known-good Desktop collection to AnkiWeb, then press F2 for a fresh official download").into(),
                     refresh_decks: false,
                     requires_user_action: false,
                 })
@@ -242,7 +261,7 @@ fn run_job(job: SyncJob, sender: &mpsc::Sender<SyncTaskMessage>) -> Result<SyncO
 pub(super) fn start_automatic(app: &mut App) {
     if !crate::sync::paths::official_ready() {
         if crate::sync::paths::anki2_exists() {
-            app.status = "Legacy shadow blocked · upload the correct Desktop collection to AnkiWeb, then use Sync F2".into();
+            app.status = tr!("Vecchia copia bloccata · carica da Anki la collezione giusta su AnkiWeb, poi usa F2", "Legacy shadow blocked · upload the correct Desktop collection to AnkiWeb, then use Sync F2").into();
         }
         return;
     }
@@ -250,7 +269,10 @@ pub(super) fn start_automatic(app: &mut App) {
         Ok(Some(_)) => start_job(app, SyncJob::Incremental),
         Ok(None) => {}
         Err(error) => {
-            app.status = format!("Could not read AnkiWeb credentials: {error:#}");
+            app.status = trf!(
+                "Credenziali di AnkiWeb non leggibili: {error:#}",
+                "Could not read AnkiWeb credentials: {error:#}"
+            );
         }
     }
 }
@@ -265,18 +287,27 @@ pub(super) fn request_quit(app: &mut App) {
     app.exit_sync_complete = false;
     app.exit_sync_started_at = Some(Instant::now());
     if app.sync_task.is_some() {
-        app.status = "Finishing AnkiWeb sync before exit…".into();
+        app.status = tr!(
+            "Fine della sincronizzazione prima di uscire…",
+            "Finishing AnkiWeb sync before exit…"
+        )
+        .into();
         return;
     }
 
     match crate::sync::load_auth() {
         Ok(Some(_)) if crate::sync::paths::official_ready() => {
             start_job(app, SyncJob::Incremental);
-            app.status = "Syncing with AnkiWeb before exit…".into();
+            app.status = tr!(
+                "Sincronizzazione con AnkiWeb prima di uscire…",
+                "Syncing with AnkiWeb before exit…"
+            )
+            .into();
         }
         Ok(_) => app.should_quit = true,
         Err(error) => {
-            app.exit_sync_error = Some(format!(
+            app.exit_sync_error = Some(trf!(
+                "Credenziali di AnkiWeb non leggibili prima di uscire: {error:#}",
                 "Could not read AnkiWeb credentials before exit: {error:#}"
             ));
             app.should_quit = true;
@@ -342,12 +373,15 @@ pub(super) fn poll(app: &mut App) -> Result<()> {
                 app.refresh_decks()?;
             }
             if app.quit_after_sync && outcome.requires_user_action {
-                app.exit_sync_error =
-                    Some(format!("Automatic exit sync incomplete: {}", app.sync_log));
+                app.exit_sync_error = Some(trf!(
+                    "Sincronizzazione all'uscita incompleta: {}",
+                    "Automatic exit sync incomplete: {}",
+                    app.sync_log
+                ));
             }
             if app.quit_after_sync {
                 app.sync_progress = Some(crate::anki_backend::BackendProgress {
-                    stage: "AnkiWeb sync complete".into(),
+                    stage: tr!("Sincronizzazione completata", "AnkiWeb sync complete").into(),
                     current: 0,
                     total: None,
                     detail: app.sync_log.clone(),
@@ -355,16 +389,20 @@ pub(super) fn poll(app: &mut App) -> Result<()> {
             }
         }
         Err(error) => {
-            let message = format!("{} failed: {error}", job_name(task.kind));
+            let message = trf!(
+                "{} non riuscita: {error}",
+                "{} failed: {error}",
+                job_name(task.kind)
+            );
             app.sync_log = message.clone();
             app.status = message.clone();
             if app.quit_after_sync {
                 app.exit_sync_error = Some(message);
                 app.sync_progress = Some(crate::anki_backend::BackendProgress {
-                    stage: "AnkiWeb sync failed".into(),
+                    stage: tr!("Sincronizzazione non riuscita", "AnkiWeb sync failed").into(),
                     current: 0,
                     total: None,
-                    detail: "Closing anki-tui".into(),
+                    detail: tr!("Chiusura di anki-tui", "Closing anki-tui").into(),
                 });
             }
         }
@@ -373,7 +411,11 @@ pub(super) fn poll(app: &mut App) -> Result<()> {
     if app.quit_after_sync {
         if task.kind == SyncJobKind::Media && matches!(crate::sync::load_auth(), Ok(Some(_))) {
             start_job(app, SyncJob::Incremental);
-            app.status = "Syncing collection before exit…".into();
+            app.status = tr!(
+                "Sincronizzazione della collezione prima di uscire…",
+                "Syncing collection before exit…"
+            )
+            .into();
         } else {
             app.exit_sync_complete = true;
         }
@@ -383,21 +425,30 @@ pub(super) fn poll(app: &mut App) -> Result<()> {
 
 fn progress_message(kind: SyncJobKind) -> &'static str {
     match kind {
-        SyncJobKind::Login => "Signing in and syncing…",
-        SyncJobKind::FullDownload => "Full download + media…",
-        SyncJobKind::FullUpload => "Full upload + media…",
-        SyncJobKind::Incremental => "Incremental sync + media…",
-        SyncJobKind::Media => "Media sync only…",
+        SyncJobKind::Login => tr!("Accesso e sincronizzazione…", "Signing in and syncing…"),
+        SyncJobKind::FullDownload => tr!(
+            "Scaricamento completo, con immagini e audio…",
+            "Full download + media…"
+        ),
+        SyncJobKind::FullUpload => tr!(
+            "Caricamento completo, con immagini e audio…",
+            "Full upload + media…"
+        ),
+        SyncJobKind::Incremental => tr!(
+            "Sincronizzazione, con immagini e audio…",
+            "Incremental sync + media…"
+        ),
+        SyncJobKind::Media => tr!("Solo immagini e audio…", "Media sync only…"),
     }
 }
 
 fn job_name(kind: SyncJobKind) -> &'static str {
     match kind {
-        SyncJobKind::Login => "Login",
-        SyncJobKind::FullDownload => "Download",
-        SyncJobKind::FullUpload => "Upload",
-        SyncJobKind::Incremental => "Sync",
-        SyncJobKind::Media => "Media sync",
+        SyncJobKind::Login => tr!("Operazione di accesso", "Login"),
+        SyncJobKind::FullDownload => tr!("Operazione di scaricamento", "Download"),
+        SyncJobKind::FullUpload => tr!("Operazione di caricamento", "Upload"),
+        SyncJobKind::Incremental => tr!("Sincronizzazione", "Sync"),
+        SyncJobKind::Media => tr!("Sincronizzazione di immagini e audio", "Media sync"),
     }
 }
 
@@ -415,7 +466,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(crate::sync::auth_status()).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" AnkiWeb Sync "),
+                .title(tr!(" Sincronizzazione con AnkiWeb ", " AnkiWeb Sync ")),
         ),
         chunks[0],
     );
@@ -423,7 +474,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     draw_input_field(
         frame,
         chunks[1],
-        " Email / Username ",
+        tr!(" Email o nome utente ", " Email / Username "),
         &app.sync_user,
         app.sync_field == SyncField::User,
     );
@@ -438,35 +489,48 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let actions = Paragraph::new(vec![
         Line::from(vec![
             key("F1"),
-            Span::raw(" login + sync  "),
+            Span::raw(tr!(" accesso e sync  ", " login + sync  ")),
             key("F5"),
-            Span::raw(" incremental  "),
+            Span::raw(tr!(" normale  ", " incremental  ")),
             key("F6"),
-            Span::raw(" media only"),
+            Span::raw(tr!(" solo immagini e audio", " media only")),
         ]),
         Line::from(vec![
             key("F2"),
-            Span::raw(" full download  "),
+            Span::raw(tr!(" scarica tutto  ", " full download  ")),
             key("F3"),
-            Span::raw(" full upload  "),
+            Span::raw(tr!(" carica tutto  ", " full upload  ")),
             key("F4"),
-            Span::raw(" logout"),
+            Span::raw(tr!(" togli l'accesso", " logout")),
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "An initialized official collection syncs automatically at startup and exit.",
+            tr!(
+                "La sincronizzazione parte da sola all'avvio e all'uscita.",
+                "An initialized official collection syncs automatically at startup and exit."
+            ),
             Style::default().fg(Color::DarkGray),
         )),
         Line::from(Span::styled(
-            "Media: ~/.local/share/anki-tui/anki/collection.media/",
+            tr!(
+                "Immagini e audio: ~/.local/share/anki-tui/anki/collection.media/",
+                "Media: ~/.local/share/anki-tui/anki/collection.media/"
+            ),
             Style::default().fg(Color::DarkGray),
         )),
         Line::from(Span::styled(
-            "F2 keeps AnkiWeb; F3 keeps this official collection; F5 is bidirectional.",
+            tr!(
+                "F2 tiene AnkiWeb; F3 tiene questa collezione; F5 unisce le due.",
+                "F2 keeps AnkiWeb; F3 keeps this official collection; F5 is bidirectional."
+            ),
             Style::default().fg(Color::DarkGray),
         )),
     ])
-    .block(Block::default().borders(Borders::ALL).title(" Actions "));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(tr!(" Azioni ", " Actions ")),
+    );
     frame.render_widget(actions, chunks[3]);
 
     draw_status(frame, chunks[4], app);
@@ -482,7 +546,11 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             frame.render_widget(
                 Paragraph::new(app.sync_log.as_str())
                     .wrap(Wrap { trim: false })
-                    .block(Block::default().borders(Borders::ALL).title(" Status ")),
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(tr!(" Stato ", " Status ")),
+                    ),
                 areas[1],
             );
         }
@@ -490,7 +558,11 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(
             Paragraph::new(app.sync_log.as_str())
                 .wrap(Wrap { trim: false })
-                .block(Block::default().borders(Borders::ALL).title(" Status ")),
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(tr!(" Stato ", " Status ")),
+                ),
             area,
         );
     }
@@ -504,7 +576,9 @@ fn draw_progress(
     let Some(progress) = progress else {
         return;
     };
-    let block = Block::default().borders(Borders::ALL).title(" Progress ");
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(tr!(" Avanzamento ", " Progress "));
     if let Some(total) = progress.total.filter(|total| *total > 0) {
         let current = progress.current.min(total);
         let ratio = current as f64 / total as f64;
@@ -556,7 +630,10 @@ pub(super) fn draw_exit_progress(
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Syncing before exit ")
+        .title(tr!(
+            " Sincronizzazione prima di uscire ",
+            " Syncing before exit "
+        ))
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -569,10 +646,13 @@ pub(super) fn draw_exit_progress(
     draw_progress(frame, chunks[0], progress);
     if !chunks[1].is_empty() {
         frame.render_widget(
-            Paragraph::new("Please wait while collection and media changes are saved to AnkiWeb.")
-                .alignment(ratatui::layout::Alignment::Center)
-                .style(Style::default().fg(Color::DarkGray))
-                .wrap(Wrap { trim: true }),
+            Paragraph::new(tr!(
+                "Attendi: le modifiche vengono salvate su AnkiWeb.",
+                "Please wait while collection and media changes are saved to AnkiWeb."
+            ))
+            .alignment(ratatui::layout::Alignment::Center)
+            .style(Style::default().fg(Color::DarkGray))
+            .wrap(Wrap { trim: true }),
             chunks[1],
         );
     }
@@ -687,8 +767,8 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
 
-        assert!(rendered.contains("Syncing before exit"));
+        assert!(rendered.contains("Sincronizzazione prima di uscire"));
         assert!(rendered.contains("Uploading changes · Added 2 · Removed 1"));
-        assert!(rendered.contains("Please wait while collection and media changes"));
+        assert!(rendered.contains("le modifiche vengono salvate"));
     }
 }

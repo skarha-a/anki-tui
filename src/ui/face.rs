@@ -270,7 +270,7 @@ impl Builder<'_> {
                         });
                     } else {
                         items.push(Item::Line(Line::styled(
-                            format!("[immagine mancante: {source}]"),
+                            trf!("[immagine mancante: {source}]", "[missing image: {source}]"),
                             fg(FAINT),
                         )));
                     }
@@ -335,7 +335,10 @@ fn draw_items(
                 } else {
                     let first = row.max(clip.y as i32) as u16;
                     frame.render_widget(
-                        Paragraph::new(Line::styled("[immagine: ↑/↓ per scorrere]", fg(FAINT))),
+                        Paragraph::new(Line::styled(
+                            tr!("[immagine: ↑/↓ per scorrere]", "[image: ↑/↓ to scroll]"),
+                            fg(FAINT),
+                        )),
                         Rect::new(x, first, clip.right().saturating_sub(x), 1).intersection(clip),
                     );
                 }

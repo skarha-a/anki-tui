@@ -12,6 +12,7 @@ use tui_input::Input;
 
 use super::common::{centered, input_from_key, input_insert_text};
 use super::face::{fg, ACCENT, FAINT, ITALIC, LINE};
+use crate::lang::Choice;
 
 pub const SELECTED: Color = Color::Rgb(0x2c, 0x1a, 0x1f);
 pub const PINK: Color = Color::Rgb(0xd2, 0x74, 0x8b);
@@ -117,7 +118,7 @@ impl Menu {
         self.selected = next as usize;
     }
 
-    fn key(&mut self, key: KeyEvent) -> Reply {
+    pub fn key(&mut self, key: KeyEvent) -> Reply {
         match key.code {
             KeyCode::Esc => return Reply::Close,
             KeyCode::Up => self.step(-1),
@@ -172,7 +173,7 @@ impl Menu {
         Reply::Stay
     }
 
-    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let width_of = |e: &Entry| e.label.chars().count() + e.hint.chars().count() + 7;
         let width = self
             .entries
@@ -557,9 +558,13 @@ impl Form {
         let buttons = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
         frame.render_widget(
             Line::from(vec![
-                Span::styled(" Invio conferma", fg(PINK)),
+                Span::styled(tr!(" Invio conferma", " Enter confirms"), fg(PINK)),
                 Span::styled(
-                    format!("{:>1$}", "Esc annulla ", inner.width as usize - 15),
+                    format!(
+                        "{:>1$}",
+                        tr!("Esc annulla ", "Esc cancels "),
+                        inner.width as usize - 15
+                    ),
                     fg(FAINT),
                 ),
             ]),
@@ -573,6 +578,16 @@ pub struct Page {
     pub title: String,
     pub lines: Vec<String>,
     pub scroll: usize,
+}
+
+/// Settings: the language, with the one chosen already selected.
+pub fn language_menu() -> Menu {
+    let entries = Choice::ALL
+        .into_iter()
+        .map(|c| Entry::new(c.label(), "", format!("language:{}", c.code())))
+        .collect();
+    let title = tr!("Impostazioni · Lingua", "Settings · Language");
+    Menu::new(title, entries).select(&format!("language:{}", crate::lang::choice().code()))
 }
 
 pub enum Popup {

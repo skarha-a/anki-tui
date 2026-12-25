@@ -14,7 +14,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tui_input::Input;
 
@@ -26,6 +25,7 @@ use super::widgets::{
     matches, suggestions, Entry, Form, Item, Menu, Page, Popup, Reply, PINK, SELECTED,
 };
 use crate::anki_backend::request;
+use crate::lang::{pick, Text};
 use crate::media_view::MediaSession;
 use crate::models::{CardFace, NoteField};
 
@@ -89,68 +89,156 @@ impl Field {
 }
 
 /// Button: command, label, what it does.
-type Button = (&'static str, &'static str, &'static str);
+type Button = (&'static str, Text, Text);
 
 const BUTTONS: [Button; 23] = [
-    ("bold", "B", "Grassetto · Ctrl+B"),
-    ("italic", "I", "Corsivo · Ctrl+I"),
-    ("underline", "U", "Sottolineato · Ctrl+U"),
-    ("strike", "S", "Barrato"),
-    ("super", "x²", "Apice · Alt+↑"),
-    ("sub", "x₂", "Pedice · Alt+↓"),
-    ("color", "■", "Ultimo colore del testo · F7"),
-    ("colors", "▾", "Scegli il colore del testo · F8"),
-    ("highlight", "▒", "Evidenziatore"),
-    ("clear", "⌫", "Togli la formattazione · Ctrl+R"),
-    ("bullets", "•", "Elenco puntato"),
-    ("numbers", "1.", "Elenco numerato"),
-    ("align", "≡", "Allineamento e rientri"),
-    ("cloze", "[…]", "Cloze, numero nuovo · Alt+C"),
-    ("cloze_same", "[…]=", "Cloze, stesso numero · Alt+S"),
-    ("attach", "file", "Allega immagini o audio · F3"),
-    ("record", "rec", "Registra audio · F5"),
-    ("math", "∑", "Formule MathJax e LaTeX"),
-    ("html", "</>", "Codice HTML del campo · Alt+H"),
-    ("sticky", "fisso", "Campo fisso: resta dopo l'aggiunta · F9"),
-    ("fields", "Campi…", "Campi del tipo di nota"),
-    ("cards", "Carte…", "Modelli delle carte · Ctrl+L"),
-    ("preview", "Anteprima", "Anteprima della carta · Alt+P"),
+    ("bold", ["B", "B"], ["Grassetto · Ctrl+B", "Bold · Ctrl+B"]),
+    (
+        "italic",
+        ["I", "I"],
+        ["Corsivo · Ctrl+I", "Italic · Ctrl+I"],
+    ),
+    (
+        "underline",
+        ["U", "U"],
+        ["Sottolineato · Ctrl+U", "Underline · Ctrl+U"],
+    ),
+    ("strike", ["S", "S"], ["Barrato", "Strikethrough"]),
+    (
+        "super",
+        ["x²", "x²"],
+        ["Apice · Alt+↑", "Superscript · Alt+↑"],
+    ),
+    ("sub", ["x₂", "x₂"], ["Pedice · Alt+↓", "Subscript · Alt+↓"]),
+    (
+        "color",
+        ["■", "■"],
+        ["Ultimo colore del testo · F7", "Last text colour · F7"],
+    ),
+    (
+        "colors",
+        ["▾", "▾"],
+        [
+            "Scegli il colore del testo · F8",
+            "Choose the text colour · F8",
+        ],
+    ),
+    ("highlight", ["▒", "▒"], ["Evidenziatore", "Highlighter"]),
+    (
+        "clear",
+        ["⌫", "⌫"],
+        [
+            "Togli la formattazione · Ctrl+R",
+            "Remove formatting · Ctrl+R",
+        ],
+    ),
+    ("bullets", ["•", "•"], ["Elenco puntato", "Bulleted list"]),
+    (
+        "numbers",
+        ["1.", "1."],
+        ["Elenco numerato", "Numbered list"],
+    ),
+    (
+        "align",
+        ["≡", "≡"],
+        ["Allineamento e rientri", "Alignment and indent"],
+    ),
+    (
+        "cloze",
+        ["[…]", "[…]"],
+        ["Cloze, numero nuovo · Alt+C", "Cloze, new number · Alt+C"],
+    ),
+    (
+        "cloze_same",
+        ["[…]=", "[…]="],
+        ["Cloze, stesso numero · Alt+S", "Cloze, same number · Alt+S"],
+    ),
+    (
+        "attach",
+        ["file", "file"],
+        [
+            "Allega immagini o audio · F3",
+            "Attach pictures or audio · F3",
+        ],
+    ),
+    (
+        "record",
+        ["rec", "rec"],
+        ["Registra audio · F5", "Record audio · F5"],
+    ),
+    (
+        "math",
+        ["∑", "∑"],
+        ["Formule MathJax e LaTeX", "MathJax and LaTeX formulas"],
+    ),
+    (
+        "html",
+        ["</>", "</>"],
+        [
+            "Codice HTML del campo · Alt+H",
+            "HTML code of the field · Alt+H",
+        ],
+    ),
+    (
+        "sticky",
+        ["fisso", "sticky"],
+        [
+            "Campo fisso: resta dopo l'aggiunta · F9",
+            "Sticky field: stays after adding · F9",
+        ],
+    ),
+    (
+        "fields",
+        ["Campi…", "Fields…"],
+        ["Campi del tipo di nota", "Fields of the note type"],
+    ),
+    (
+        "cards",
+        ["Carte…", "Cards…"],
+        ["Modelli delle carte · Ctrl+L", "Card templates · Ctrl+L"],
+    ),
+    (
+        "preview",
+        ["Anteprima", "Preview"],
+        ["Anteprima della carta · Alt+P", "Card preview · Alt+P"],
+    ),
 ];
 
-const COLORS: &str =
-    "Viola=#8a5fd4,Giallo=#d79921,Rosso=#cc241d,Azzurro=#458588,Arancio=#d65d0e,Verde=#98971a";
+const COLORS: Text = [
+    "Viola=#8a5fd4,Giallo=#d79921,Rosso=#cc241d,Azzurro=#458588,Arancio=#d65d0e,Verde=#98971a",
+    "Purple=#8a5fd4,Yellow=#d79921,Red=#cc241d,Blue=#458588,Orange=#d65d0e,Green=#98971a",
+];
 
 /// Text colours of the menu, the first one ready on F7: `ANKI_TUI_COLORS="Name=#rrggbb,…"`.
-fn colors() -> &'static [(String, String)] {
-    static LIST: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    LIST.get_or_init(|| {
-        let read = |text: &str| -> Vec<(String, String)> {
-            text.split(',')
-                .filter_map(|item| item.split_once('='))
-                .map(|(name, color)| (name.trim().to_string(), color.trim().to_lowercase()))
-                .filter(|(_, c)| {
-                    c.len() == 7
-                        && c.starts_with('#')
-                        && c[1..].chars().all(|d| d.is_ascii_hexdigit())
-                })
-                .collect()
-        };
-        let chosen = read(&std::env::var("ANKI_TUI_COLORS").unwrap_or_default());
-        if chosen.is_empty() {
-            read(COLORS)
-        } else {
-            chosen
-        }
-    })
+fn colors() -> Vec<(String, String)> {
+    let read = |text: &str| -> Vec<(String, String)> {
+        text.split(',')
+            .filter_map(|item| item.split_once('='))
+            .map(|(name, color)| (name.trim().to_string(), color.trim().to_lowercase()))
+            .filter(|(_, c)| {
+                c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())
+            })
+            .collect()
+    };
+    let chosen = read(&std::env::var("ANKI_TUI_COLORS").unwrap_or_default());
+    if chosen.is_empty() {
+        read(pick(COLORS))
+    } else {
+        chosen
+    }
 }
 
-const MATH: [(&str, &str, &str); 6] = [
-    ("MathJax in linea", "\\(", "\\)"),
-    ("MathJax a blocco", "\\[", "\\]"),
-    ("MathJax chimica", "\\(\\ce{", "}\\)"),
-    ("LaTeX", "[latex]", "[/latex]"),
-    ("LaTeX equazione", "[$]", "[/$]"),
-    ("LaTeX ambiente matematico", "[$$]", "[/$$]"),
+const MATH: [(Text, &str, &str); 6] = [
+    (["MathJax in linea", "MathJax inline"], "\\(", "\\)"),
+    (["MathJax a blocco", "MathJax block"], "\\[", "\\]"),
+    (["MathJax chimica", "MathJax chemistry"], "\\(\\ce{", "}\\)"),
+    (["LaTeX", "LaTeX"], "[latex]", "[/latex]"),
+    (["LaTeX equazione", "LaTeX equation"], "[$]", "[/$]"),
+    (
+        ["LaTeX ambiente matematico", "LaTeX math environment"],
+        "[$$]",
+        "[/$$]",
+    ),
 ];
 
 /// What happened to a key: the owner may use the ones that are not for the editor.
@@ -305,17 +393,21 @@ impl Editor {
         self.templates = request("templates", args)?;
         self.note.notetype_id = notetype_id;
         self.note.notetype = self.templates.name.clone();
-        self.fields = ["Fronte", "Retro", "Stile (CSS)"]
-            .iter()
-            .zip(&self.templates.texts)
-            .map(|(name, text)| Field {
-                name: name.to_string(),
-                text: Rich::source(text),
-                saved: text.clone(),
-                sticky: false,
-                source: true,
-            })
-            .collect();
+        self.fields = [
+            tr!("Fronte", "Front"),
+            tr!("Retro", "Back"),
+            tr!("Stile (CSS)", "Styling (CSS)"),
+        ]
+        .iter()
+        .zip(&self.templates.texts)
+        .map(|(name, text)| Field {
+            name: name.to_string(),
+            text: Rich::source(text),
+            saved: text.clone(),
+            sticky: false,
+            source: true,
+        })
+        .collect();
         self.focus = 0;
         self.scroll = 0;
         Ok(())
@@ -422,7 +514,7 @@ impl Editor {
 
     /// Text that could not be saved goes to a file, so that it is never lost.
     pub fn rescue(&self) -> Result<PathBuf> {
-        let path = crate::db::collection_dir()?.join("nota-non-salvata.json");
+        let path = crate::db::collection_dir()?.join("unsaved-note.json");
         let content = json!({
             "note_id": self.note.note_id,
             "tags": self.tags.value(),
@@ -454,7 +546,7 @@ impl Editor {
                 match self.mode {
                     Mode::Edit => {
                         if let Err(error) = self.save() {
-                            self.status = format!("Non salvata: {error:#}");
+                            self.status = trf!("Non salvata: {error:#}", "Not saved: {error:#}");
                             // Try again: a sync may be running.
                             self.changed_at = Some(Instant::now());
                         }
@@ -482,9 +574,11 @@ impl Editor {
             Mode::Add => {
                 if self.has_text() && !self.confirm_close {
                     self.confirm_close = true;
-                    self.status =
-                        "Nota non aggiunta: Esc di nuovo per buttarla, Ctrl+S per aggiungerla"
-                            .into();
+                    self.status = tr!(
+                        "Nota non aggiunta: Esc di nuovo per buttarla, Ctrl+S per aggiungerla",
+                        "Note not added: Esc again to discard it, Ctrl+S to add it"
+                    )
+                    .into();
                     return false;
                 }
                 true
@@ -493,10 +587,13 @@ impl Editor {
                 Ok(_) => true,
                 Err(error) => {
                     let place = match self.rescue() {
-                        Ok(path) => format!("testo in {}", path.display()),
+                        Ok(path) => trf!("testo in {}", "text in {}", path.display()),
                         Err(error) => format!("{error:#}"),
                     };
-                    self.status = format!("Non salvata ({error:#}) · {place}");
+                    self.status = trf!(
+                        "Non salvata ({error:#}) · {place}",
+                        "Not saved ({error:#}) · {place}"
+                    );
                     // The second Esc closes anyway: the text is in the file.
                     std::mem::replace(&mut self.confirm_close, true)
                 }
@@ -530,7 +627,11 @@ impl Editor {
 
     fn cloze(&mut self, new: bool) {
         if !self.note.cloze && self.mode != Mode::Templates {
-            self.status = "Questo tipo di nota non usa le cloze".into();
+            self.status = tr!(
+                "Questo tipo di nota non usa le cloze",
+                "This note type does not use cloze"
+            )
+            .into();
             return;
         }
         let highest = highest_cloze(&self.values());
@@ -595,7 +696,7 @@ impl Editor {
                 .iter()
                 .map(|(name, path)| Entry::new(format!("{name}/"), "", id(path))),
         );
-        let title = format!("Allega · {}", self.folder.display());
+        let title = trf!("Allega · {}", "Attach · {}", self.folder.display());
         self.menu(Menu::new(&title, entries).filtered());
     }
 
@@ -658,7 +759,10 @@ impl Editor {
                 .status();
             let result = match done {
                 Ok(status) if status.success() => self.attach(&mp3),
-                _ => Err(anyhow::anyhow!("registrazione non riuscita")),
+                _ => Err(anyhow::anyhow!(tr!(
+                    "registrazione non riuscita",
+                    "recording failed"
+                ))),
             };
             let _ = std::fs::remove_file(mp3);
             result
@@ -747,11 +851,14 @@ impl Editor {
 
     fn add_note(&mut self) -> Result<()> {
         if self.fields.first().is_none_or(|f| f.text.is_empty()) {
-            bail!("il primo campo è vuoto");
+            bail!(tr!("il primo campo è vuoto", "the first field is empty"));
         }
         let values = self.values();
         if self.note.cloze && highest_cloze(&values) == 0 {
-            bail!("manca la cloze: selezionare il testo e premere Alt+C");
+            bail!(tr!(
+                "manca la cloze: selezionare il testo e premere Alt+C",
+                "the cloze is missing: select the text and press Alt+C"
+            ));
         }
         let args = json!({
             "deck_id": self.note.deck_id,
@@ -775,7 +882,7 @@ impl Editor {
         self.duplicate = false;
         self.confirm_close = false;
         self.changed_at = None;
-        self.status = "Nota aggiunta".into();
+        self.status = tr!("Nota aggiunta", "Note added").into();
         Ok(())
     }
 
@@ -815,7 +922,7 @@ impl Editor {
             .enumerate()
             .map(|(i, f)| Entry::new(f.name.clone(), "", format!("field:{i}")))
             .collect();
-        let title = format!("Campi · {}", self.note.notetype);
+        let title = trf!("Campi · {}", "Fields · {}", self.note.notetype);
         self.menu(Menu::new(&title, entries));
     }
 
@@ -837,28 +944,39 @@ impl Editor {
                     .iter()
                     .map(|(name, hex)| Entry::new(name, hex, format!("use_color:{hex}")))
                     .collect();
-                entries.push(Entry::new("Altro colore…", "", "ask_color"));
-                self.menu(Menu::new("Colore del testo", entries));
+                entries.push(Entry::new(
+                    tr!("Altro colore…", "Another colour…"),
+                    "",
+                    "ask_color",
+                ));
+                self.menu(Menu::new(tr!("Colore del testo", "Text colour"), entries));
             }
             "use_color" => {
                 self.color = value.into();
                 self.format(Format::Color, value);
             }
             "ask_color" => {
-                let items = vec![Item::text("Colore (#rrggbb)", &self.color)];
-                self.popup = Some(Popup::Form(Form::new("Colore", "color", items)));
+                let items = vec![Item::text(
+                    tr!("Colore (#rrggbb)", "Colour (#rrggbb)"),
+                    &self.color,
+                )];
+                self.popup = Some(Popup::Form(Form::new(
+                    tr!("Colore", "Colour"),
+                    "color",
+                    items,
+                )));
             }
             "highlight" => {
                 let entries = [
-                    ("Giallo", "#d79921"),
-                    ("Verde", "#98971a"),
-                    ("Rosa", "#d3869b"),
-                    ("Azzurro", "#83a598"),
+                    (tr!("Giallo", "Yellow"), "#d79921"),
+                    (tr!("Verde", "Green"), "#98971a"),
+                    (tr!("Rosa", "Pink"), "#d3869b"),
+                    (tr!("Azzurro", "Light blue"), "#83a598"),
                 ]
                 .iter()
                 .map(|(name, hex)| Entry::new(*name, *hex, format!("use_highlight:{hex}")))
                 .collect();
-                self.menu(Menu::new("Evidenziatore", entries));
+                self.menu(Menu::new(tr!("Evidenziatore", "Highlighter"), entries));
             }
             "use_highlight" => self.format(Format::Highlight, value),
             "clear" => {
@@ -883,15 +1001,15 @@ impl Editor {
                 self.touched();
             }
             "align" => self.menu(Menu::new(
-                "Allineamento",
+                tr!("Allineamento", "Alignment"),
                 vec![
-                    Entry::new("A sinistra", "", "left"),
-                    Entry::new("Al centro", "", "center"),
-                    Entry::new("A destra", "", "right"),
-                    Entry::new("Giustificato", "", "justify"),
+                    Entry::new(tr!("A sinistra", "Left"), "", "left"),
+                    Entry::new(tr!("Al centro", "Centre"), "", "center"),
+                    Entry::new(tr!("A destra", "Right"), "", "right"),
+                    Entry::new(tr!("Giustificato", "Justified"), "", "justify"),
                     Entry::new("", "", ""),
-                    Entry::new("Aumenta il rientro", "", "indent"),
-                    Entry::new("Riduci il rientro", "", "outdent"),
+                    Entry::new(tr!("Aumenta il rientro", "Increase indent"), "", "indent"),
+                    Entry::new(tr!("Riduci il rientro", "Decrease indent"), "", "outdent"),
                 ],
             )),
             "cloze" => self.cloze(true),
@@ -901,10 +1019,14 @@ impl Editor {
                     .iter()
                     .enumerate()
                     .map(|(i, m)| {
-                        Entry::new(m.0, format!("{}…{}", m.1, m.2), format!("formula:{i}"))
+                        Entry::new(
+                            pick(m.0),
+                            format!("{}…{}", m.1, m.2),
+                            format!("formula:{i}"),
+                        )
                     })
                     .collect();
-                self.menu(Menu::new("Formule", entries));
+                self.menu(Menu::new(tr!("Formule", "Formulas"), entries));
             }
             "formula" => {
                 let (_, before, after) = MATH[value.parse::<usize>()?.min(MATH.len() - 1)];
@@ -936,11 +1058,27 @@ impl Editor {
                 self.menu(Menu::new(
                     &title,
                     vec![
-                        Entry::new("Rinomina…", "", id("rename")),
-                        Entry::new("Sposta su", "sync completa", id("up")),
-                        Entry::new("Sposta giù", "sync completa", id("down")),
-                        Entry::new("Aggiungi un campo…", "sync completa", id("add")),
-                        Entry::new("Elimina il campo…", "sync completa", id("delete")),
+                        Entry::new(tr!("Rinomina…", "Rename…"), "", id("rename")),
+                        Entry::new(
+                            tr!("Sposta su", "Move up"),
+                            tr!("sync completa", "full sync"),
+                            id("up"),
+                        ),
+                        Entry::new(
+                            tr!("Sposta giù", "Move down"),
+                            tr!("sync completa", "full sync"),
+                            id("down"),
+                        ),
+                        Entry::new(
+                            tr!("Aggiungi un campo…", "Add a field…"),
+                            tr!("sync completa", "full sync"),
+                            id("add"),
+                        ),
+                        Entry::new(
+                            tr!("Elimina il campo…", "Delete the field…"),
+                            tr!("sync completa", "full sync"),
+                            id("delete"),
+                        ),
                     ],
                 ));
             }
@@ -950,21 +1088,33 @@ impl Editor {
                     .fields
                     .get(index.parse::<usize>()?)
                     .map_or(String::new(), |f| f.name.clone());
-                let warning = "La prossima sincronizzazione sarà completa: AnkiWeb o questo\n\
-                               computer verrà sostituito per intero, a scelta. Ctrl+Z annulla.";
+                let warning = tr!(
+                    "La prossima sincronizzazione sarà completa: AnkiWeb o questo\ncomputer verrà sostituito per intero, a scelta. Ctrl+Z annulla.",
+                    "The next sync will be a full one: AnkiWeb or this computer\nwill be replaced entirely, your choice. Ctrl+Z undoes."
+                );
                 let id = format!("field_{what}:{index}");
                 let form = match what {
-                    "rename" => {
-                        Form::new("Rinomina il campo", &id, vec![Item::text("Nome", &name)])
-                    }
-                    "add" => {
-                        Form::new("Nuovo campo", &id, vec![Item::text("Nome", "")]).note(warning)
-                    }
-                    "delete" => {
-                        Form::new(&format!("Elimina «{name}» da tutte le note"), &id, vec![])
-                            .note(warning)
-                    }
-                    _ => Form::new("Sposta il campo", &id, vec![]).note(warning),
+                    "rename" => Form::new(
+                        tr!("Rinomina il campo", "Rename field"),
+                        &id,
+                        vec![Item::text(tr!("Nome", "Name"), &name)],
+                    ),
+                    "add" => Form::new(
+                        tr!("Nuovo campo", "New field"),
+                        &id,
+                        vec![Item::text(tr!("Nome", "Name"), "")],
+                    )
+                    .note(warning),
+                    "delete" => Form::new(
+                        &trf!(
+                            "Elimina «{name}» da tutte le note",
+                            "Delete “{name}” from all notes"
+                        ),
+                        &id,
+                        vec![],
+                    )
+                    .note(warning),
+                    _ => Form::new(tr!("Sposta il campo", "Move field"), &id, vec![]).note(warning),
                 };
                 self.popup = Some(Popup::Form(form));
             }
@@ -983,7 +1133,7 @@ impl Editor {
                     .collect();
                 let current = format!("use_notetype:{}", self.note.notetype_id);
                 self.menu(
-                    Menu::new("Tipo di nota", entries)
+                    Menu::new(tr!("Tipo di nota", "Note type"), entries)
                         .filtered()
                         .select(&current),
                 );
@@ -997,7 +1147,11 @@ impl Editor {
                     .map(|n| Entry::new(n.name.clone(), "", format!("use_deck:{}", n.id)))
                     .collect();
                 let current = format!("use_deck:{}", self.note.deck_id);
-                self.menu(Menu::new("Mazzo", entries).filtered().select(&current));
+                self.menu(
+                    Menu::new(tr!("Mazzo", "Deck"), entries)
+                        .filtered()
+                        .select(&current),
+                );
             }
             "use_deck" => {
                 self.note.deck_id = value.parse()?;
@@ -1013,9 +1167,16 @@ impl Editor {
                     .map(|(id, title)| Entry::new(title.clone(), "", format!("open:{id}")))
                     .collect::<Vec<_>>();
                 if entries.is_empty() {
-                    self.status = "Nessuna nota aggiunta in questa finestra".into();
+                    self.status = tr!(
+                        "Nessuna nota aggiunta in questa finestra",
+                        "No notes added in this window"
+                    )
+                    .into();
                 } else {
-                    self.menu(Menu::new("Aggiunte in questa finestra", entries));
+                    self.menu(Menu::new(
+                        tr!("Aggiunte in questa finestra", "Added in this window"),
+                        entries,
+                    ));
                 }
             }
             "open" => super::window::open(super::window::Target::Edit(value.parse()?))?,
@@ -1033,7 +1194,10 @@ impl Editor {
                 && color.starts_with('#')
                 && color[1..].chars().all(|c| c.is_ascii_hexdigit());
             if !valid {
-                bail!("il colore si scrive come #8a5fd4");
+                bail!(tr!(
+                    "il colore si scrive come #8a5fd4",
+                    "write the colour like #8a5fd4"
+                ));
             }
             return self.run(&format!("use_color:{color}"));
         }
@@ -1059,7 +1223,11 @@ impl Editor {
 
     fn open_preview(&mut self) -> Result<()> {
         if self.mode != Mode::Edit {
-            self.status = "L'anteprima è disponibile dopo aver aggiunto la nota".into();
+            self.status = tr!(
+                "L'anteprima è disponibile dopo aver aggiunto la nota",
+                "The preview is available after adding the note"
+            )
+            .into();
             return Ok(());
         }
         let args = json!({ "card_id": self.note.card_id, "fields": self.values() });
@@ -1236,7 +1404,7 @@ impl Editor {
                 }
                 's' => {
                     let result = self.save().map(|_| ());
-                    self.status = "Salvata".into();
+                    self.status = tr!("Salvata", "Saved").into();
                     self.attempt(result);
                 }
                 _ => return Handled::No,
@@ -1359,7 +1527,7 @@ impl Editor {
             MouseEventKind::Moved => {
                 self.hover = button
                     .and_then(|b| BUTTONS.iter().find(|x| x.0 == b))
-                    .map_or(String::new(), |b| b.2.into());
+                    .map_or(String::new(), |b| pick(b.2).into());
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(command) = button {
@@ -1429,6 +1597,7 @@ impl Editor {
         let (mut x, mut y) = (area.x, area.y);
         let add_only = ["sticky"];
         for (command, label, _) in BUTTONS {
+            let label = pick(label);
             let skip = match self.mode {
                 Mode::Templates => !["attach", "html"].contains(&command) || command == "html",
                 Mode::Edit => add_only.contains(&command),
@@ -1497,17 +1666,25 @@ impl Editor {
         };
         match self.mode {
             Mode::Add => {
-                push(" Tipo ".into(), fg(FAINT), Some("notetype"));
+                push(tr!(" Tipo ", " Type ").into(), fg(FAINT), Some("notetype"));
                 push(
                     format!("{} ▾", self.note.notetype),
                     fg(PINK),
                     Some("notetype"),
                 );
-                push("   Mazzo ".into(), fg(FAINT), Some("deck"));
+                push(tr!("   Mazzo ", "   Deck ").into(), fg(FAINT), Some("deck"));
                 push(format!("{} ▾", self.note.deck), fg(PINK), Some("deck"));
-                push("   Aggiungi ".into(), fg(ITALIC), Some("add"));
+                push(
+                    tr!("   Aggiungi ", "   Add ").into(),
+                    fg(ITALIC),
+                    Some("add"),
+                );
                 push("Ctrl+S".into(), fg(FAINT), Some("add"));
-                push("   Cronologia".into(), fg(ITALIC), Some("history"));
+                push(
+                    tr!("   Cronologia", "   History").into(),
+                    fg(ITALIC),
+                    Some("history"),
+                );
             }
             Mode::Edit => {
                 push(format!(" {}", self.note.notetype), fg(FAINT), None);
@@ -1561,14 +1738,26 @@ impl Editor {
             Span::styled(format!(" {}", self.status), fg(PINK))
         } else if self.duplicate {
             Span::styled(
-                " Doppione: esiste già una nota con questo primo campo",
+                tr!(
+                    " Doppione: esiste già una nota con questo primo campo",
+                    " Duplicate: a note with this first field already exists"
+                ),
                 fg(PINK),
             )
         } else {
             let text = match self.mode {
-                Mode::Add => " Tab campo · Ctrl+S o Ctrl+Invio aggiunge · Esc chiudi",
-                Mode::Edit => " Tab campo · si salva da sola · Esc salva e chiudi",
-                Mode::Templates => " Tab parte · Ctrl+S salva · Esc salva e chiudi",
+                Mode::Add => tr!(
+                    " Tab campo · Ctrl+S o Ctrl+Invio aggiunge · Esc chiudi",
+                    " Tab field · Ctrl+S or Ctrl+Enter adds · Esc closes"
+                ),
+                Mode::Edit => tr!(
+                    " Tab campo · si salva da sola · Esc salva e chiudi",
+                    " Tab field · saves by itself · Esc saves and closes"
+                ),
+                Mode::Templates => tr!(
+                    " Tab parte · Ctrl+S salva · Esc salva e chiudi",
+                    " Tab part · Ctrl+S saves · Esc saves and closes"
+                ),
             };
             Span::styled(text, fg(FAINT))
         };
@@ -1596,7 +1785,10 @@ impl Editor {
                 &mut preview.state,
                 media,
             );
-            let hint = " → scopre · Invio gira la carta · Esc torna alla nota";
+            let hint = tr!(
+                " → scopre · Invio gira la carta · Esc torna alla nota",
+                " → reveals · Enter flips the card · Esc back to the note"
+            );
             frame.render_widget(Line::styled(hint, fg(FAINT)), foot);
             self.pictures
                 .push((format!("anteprima{}", preview.answer), area));
@@ -1608,11 +1800,15 @@ impl Editor {
         if let Some(recording) = &self.recording {
             let seconds = recording.started.elapsed().as_secs();
             let mut page = Popup::Page(Page {
-                title: "Registrazione".into(),
+                title: tr!("Registrazione", "Recording").into(),
                 lines: vec![
                     format!("● {}:{:02}", seconds / 60, seconds % 60),
                     String::new(),
-                    "Invio ferma e inserisce · Esc butta via".into(),
+                    tr!(
+                        "Invio ferma e inserisce · Esc butta via",
+                        "Enter stops and inserts · Esc discards"
+                    )
+                    .into(),
                 ],
                 scroll: 0,
             });
@@ -1699,7 +1895,7 @@ impl Editor {
             if visible(y, 1) {
                 let mut name = field.name.clone();
                 if field.sticky && self.mode == Mode::Add {
-                    name.push_str("  · fisso");
+                    name.push_str(tr!("  · fisso", "  · sticky"));
                 }
                 if field.source && self.mode != Mode::Templates {
                     name.push_str("  · HTML");
@@ -1760,7 +1956,10 @@ impl Editor {
                     Some(source) if on_screen => {
                         let at = y.max(body.y as i32) as u16;
                         frame.render_widget(
-                            Line::styled(format!("[immagine {source}]"), fg(FAINT)),
+                            Line::styled(
+                                trf!("[immagine {source}]", "[image {source}]"),
+                                fg(FAINT),
+                            ),
                             Rect::new(x, at, width, 1),
                         );
                     }
@@ -1805,7 +2004,7 @@ impl Editor {
             }
         };
         let style = if focused { fg(PINK) } else { fg(FAINT) };
-        put(Line::styled(" Etichette", style), y);
+        put(Line::styled(tr!(" Etichette", " Tags"), style), y);
         let bar = if focused && active { ACCENT } else { LINE };
         if !focused {
             let mut spans = vec![Span::styled(" ▏ ", fg(bar))];
@@ -1850,15 +2049,19 @@ impl Editor {
 
     pub fn title(&self) -> String {
         match self.mode {
-            Mode::Add => "Aggiungi".into(),
-            Mode::Templates => format!("Carte · {}", self.templates.name),
+            Mode::Add => tr!("Aggiungi", "Add").into(),
+            Mode::Templates => trf!("Carte · {}", "Cards · {}", self.templates.name),
             Mode::Edit => {
                 let first = self
                     .fields
                     .first()
                     .map_or(String::new(), |f| f.text.plain());
                 let first = first.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!("Modifica · {}", super::common::truncate(&first, 40))
+                trf!(
+                    "Modifica · {}",
+                    "Edit · {}",
+                    super::common::truncate(&first, 40)
+                )
             }
         }
     }
@@ -1872,7 +2075,7 @@ impl Editor {
             .enumerate()
             .map(|(i, name)| Entry::new(name.clone(), "", format!("card:{i}")))
             .collect();
-        self.menu(Menu::new("Tipo di carta", entries));
+        self.menu(Menu::new(tr!("Tipo di carta", "Card type"), entries));
     }
 }
 

@@ -16,9 +16,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         if key.code == KeyCode::Char('y') {
             super::sync::open(app);
         } else {
-            app.status =
+            app.status = tr!(
+                "Vecchia copia bloccata · premi y, fai l'accesso, poi F2 per scaricare da AnkiWeb",
                 "Legacy shadow is blocked · press y, sign in, then use F2 to download from AnkiWeb"
-                    .into();
+            )
+            .into();
         }
         return Ok(());
     }
@@ -74,7 +76,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.add_back = Input::default();
                 app.add_tags = Input::default();
                 app.screen = Screen::AddNote;
-                app.status = "Add a new note".into();
+                app.status = tr!("Aggiungi una nota", "Add a new note").into();
             }
         }
         KeyCode::Char('b') => {
@@ -111,6 +113,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.modal_input = Input::new(deck.name.clone());
             }
         }
+        KeyCode::Char(',') => {
+            app.modal = Modal::Settings;
+            app.settings = super::widgets::language_menu();
+        }
         // `d` (Decks) and `f` do nothing here: a joystick sends them.
         KeyCode::Delete => {
             app.modal = Modal::ConfirmDeleteDeck;
@@ -136,7 +142,7 @@ fn collapse(app: &mut App, collapsed: bool) -> Result<()> {
 pub fn start_study(app: &mut App) -> Result<()> {
     super::study::refill_official_queue(app)?;
     if app.study_queue.is_empty() {
-        app.status = "Nessuna carta da studiare adesso".into();
+        app.status = tr!("Nessuna carta da studiare adesso", "No cards to study now").into();
     } else {
         app.status.clear();
         app.last_rating = None;
@@ -189,15 +195,21 @@ pub fn draw_overview(frame: &mut Frame, area: Rect, app: &App) {
     let lines = vec![
         Line::styled(deck.name.clone(), fg(BOLD).add_modifier(Modifier::BOLD)),
         Line::default(),
-        count("nuove", deck.new),
-        count("in corso", deck.learning),
-        count("da ripassare", deck.review),
+        count(tr!("nuove", "new"), deck.new),
+        count(tr!("in corso", "learning"), deck.learning),
+        count(tr!("da ripassare", "to review"), deck.review),
         Line::default(),
         Line::styled(
             if finished {
-                "Finito per ora · Ctrl+↑/↓ nuove di oggi · D mazzi"
+                tr!(
+                    "Finito per ora · Ctrl+↑/↓ nuove di oggi · D mazzi",
+                    "Done for now · Ctrl+↑/↓ new today · D decks"
+                )
             } else {
-                "Invio studia · Ctrl+↑/↓ nuove di oggi · D mazzi"
+                tr!(
+                    "Invio studia · Ctrl+↑/↓ nuove di oggi · D mazzi",
+                    "Enter studies · Ctrl+↑/↓ new today · D decks"
+                )
             },
             fg(FAINT),
         ),
@@ -259,12 +271,16 @@ fn draw_heatmap(frame: &mut Frame, area: Rect, map: &crate::anki_backend::Heatma
         }
         lines.push(Line::from(spans).centered());
     }
-    let days = |n: i64| format!("{n} giorn{}", if n == 1 { "o" } else { "i" });
+    let days = |n: i64| match n {
+        1 => tr!("1 giorno", "1 day").to_string(),
+        n => trf!("{n} giorni", "{n} days"),
+    };
     lines.push(Line::default());
     lines.push(
         Line::styled(
-            format!(
+            trf!(
                 "media {} carte al giorno · giorni studiati {}% · serie più lunga {} · attuale {}",
+                "average {} cards a day · days learned {}% · longest streak {} · current {}",
                 map.average,
                 map.learned,
                 days(map.longest),
@@ -290,12 +306,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         Cell::from(Line::from(text).alignment(Alignment::Right)).style(style)
     };
     let header = Row::new([
-        Cell::from("Mazzo"),
-        number("Nuove".into(), title),
-        number("In corso".into(), title),
-        number("Ripasso".into(), title),
-        number("Oggi".into(), title),
-        number("Totale".into(), title),
+        Cell::from(tr!("Mazzo", "Deck")),
+        number(tr!("Nuove", "New").into(), title),
+        number(tr!("In corso", "Learning").into(), title),
+        number(tr!("Ripasso", "Review").into(), title),
+        number(tr!("Oggi", "Today").into(), title),
+        number(tr!("Totale", "Total").into(), title),
     ])
     .style(title)
     .bottom_margin(1);

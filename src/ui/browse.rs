@@ -47,7 +47,7 @@ pub fn reload(app: &mut App) -> Result<()> {
         Ok(rows) => app.browse_rows = rows,
         Err(_) => {
             // Usually a search still being typed, such as `deck:"`.
-            app.status = "Ricerca non valida".into();
+            app.status = tr!("Ricerca non valida", "Invalid search").into();
             return Ok(());
         }
     }
@@ -58,9 +58,12 @@ pub fn reload(app: &mut App) -> Result<()> {
         .unwrap_or(app.browse_selected)
         .min(app.browse_rows.len().saturating_sub(1));
     app.status = match app.browse_rows.len() as i64 {
-        LIMIT => format!("Prime {LIMIT} carte: affina la ricerca per le altre"),
-        1 => "1 carta".into(),
-        n => format!("{n} carte"),
+        LIMIT => trf!(
+            "Prime {LIMIT} carte: affina la ricerca per le altre",
+            "First {LIMIT} cards: narrow the search for the others"
+        ),
+        1 => tr!("1 carta", "1 card").into(),
+        n => trf!("{n} carte", "{n} cards"),
     };
     Ok(())
 }
@@ -131,9 +134,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.store.set_card_suspended(row.card_id, !row.suspended)?;
                 reload(app)?;
                 app.status = if row.suspended {
-                    "Carta riattivata".into()
+                    tr!("Carta riattivata", "Card unsuspended").into()
                 } else {
-                    "Carta sospesa".into()
+                    tr!("Carta sospesa", "Card suspended").into()
                 };
             }
         }
@@ -149,7 +152,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             if let Some(row) = row {
                 app.store.forget_card(row.card_id)?;
                 reload(app)?;
-                app.status = "Carta riportata a nuova · Ctrl+z annulla".into();
+                app.status = tr!(
+                    "Carta riportata a nuova · Ctrl+z annulla",
+                    "Card reset to new · Ctrl+z undoes"
+                )
+                .into();
             }
         }
         _ => {}
@@ -167,14 +174,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     draw_input_field(
         frame,
         chunks[0],
-        " Cerca · / per scrivere ",
+        tr!(" Cerca · / per scrivere ", " Search · / to type "),
         &app.browse_query,
         app.browse_focus_query,
     );
     let border = Style::default().fg(FAINT);
-    let header = Row::new(["Mazzo", "Domanda", "Scadenza", "Ripassi", "Errori"])
-        .style(Style::default().add_modifier(Modifier::BOLD))
-        .bottom_margin(1);
+    let header = Row::new([
+        tr!("Mazzo", "Deck"),
+        tr!("Domanda", "Question"),
+        tr!("Scadenza", "Due"),
+        tr!("Ripassi", "Reviews"),
+        tr!("Errori", "Lapses"),
+    ])
+    .style(Style::default().add_modifier(Modifier::BOLD))
+    .bottom_margin(1);
     let rows = app.browse_rows.iter().enumerate().map(|(i, r)| {
         let style = if i == app.browse_selected {
             Style::default()
@@ -187,11 +200,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             Style::default()
         };
         let due = if r.suspended {
-            "sospesa".into()
+            tr!("sospesa", "suspended").into()
         } else if r.due_label.is_empty() {
             r.due.format("%Y-%m-%d").to_string()
         } else {
-            r.due_label.replace("New #", "nuova ")
+            r.due_label.replace("New #", tr!("nuova ", "new "))
         };
         Row::new([
             r.deck_name.rsplit("::").next().unwrap_or("").to_string(),
@@ -240,7 +253,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(border)
-                .title(" Risposta ")
+                .title(tr!(" Risposta ", " Answer "))
                 .padding(Padding::horizontal(1)),
         ),
         chunks[2],

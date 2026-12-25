@@ -150,7 +150,7 @@ pub fn show_here(target: Target) -> Result<DefaultTerminal> {
     leave_terminal();
     let result = Command::new(program()?).args(target.arguments()).status();
     let terminal = enter_terminal();
-    result.context("apertura della finestra")?;
+    result.context(tr!("apertura della finestra", "opening the window"))?;
     Ok(terminal)
 }
 
@@ -305,7 +305,7 @@ pub fn run(target: Target) -> Result<()> {
         Target::Add(deck_id) => View::Editor(Box::new(Editor::add(deck_id)?)),
         Target::Cards(notetype_id) => {
             let mut editor = Editor::templates(notetype_id, 0)?;
-            editor.status = "F2 cambia tipo di carta".into();
+            editor.status = tr!("F2 cambia tipo di carta", "F2 changes the card type").into();
             View::Editor(Box::new(editor))
         }
         Target::Browser(card_id) => View::Browser(Box::new(Browser::new(card_id)?)),
@@ -393,6 +393,11 @@ fn events(terminal: &mut DefaultTerminal, window: &mut Window, hangup: &AtomicBo
     while !window.done && !hangup.load(Ordering::Relaxed) {
         if polled.elapsed() >= Duration::from_millis(300) {
             polled = Instant::now();
+            if crate::lang::follow() {
+                if let View::Browser(browser) = &mut window.view {
+                    browser.translate();
+                }
+            }
             if anki_backend::changed() {
                 match &mut window.view {
                     View::Editor(editor) => {

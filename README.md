@@ -12,8 +12,8 @@ base: official scheduler, deck list, reviews, statistics and AnkiWeb sync. Its o
 > - **It works on your real cards.** Make a backup first: in Anki, *File › Export › Anki
 >   Collection Package (.colpkg)*.
 > - **Anki and anki-tui cannot be open together.** The collection allows one program at a time.
-> - **The interface is in Italian.** The answer buttons and some screens inherited from the
->   original are in English. The tables below translate the keys and menus.
+> - **The interface is in English and Italian.** It follows the system language; you can choose one
+>   in the settings (`,`). Rare technical errors are only in English.
 > - It is a personal project, written with the help of an AI assistant (Claude), developed and used on
 >   **Linux, KDE Plasma and Konsole**. Other setups are untested.
 
@@ -45,6 +45,7 @@ base: official scheduler, deck list, reviews, statistics and AnkiWeb sync. Its o
 | **New cards today** | Permanent deck limit | Also one more or one less, only for today and for that deck |
 | **FSRS Helper** | – | Its tools in a menu, if you have the add-on |
 | **Review heatmap** | – | Under the deck list |
+| **Language** | English | English or Italian, like the system or chosen by you |
 
 Two keys were removed from the deck list on purpose, `f` (reset cards) and `d` (delete deck):
 they are easy to press by mistake, above all with a controller. Deleting is now `Delete`.
@@ -122,7 +123,19 @@ python3 -c 'from anki.collection import Collection; print("ok")'
 
 ## Settings
 
-They are in `~/.config/anki-tui/config.sh`, one `NAME=value` per line.
+### Language
+
+anki-tui starts in Italian on an Italian system and in English on any other. To choose, press `,` in the
+deck list, or open the last menu of the browser (*Help › Language*): *Same as the system*,
+*Italiano* or *English*. It changes at once, in the other open windows too, and the choice is kept in
+`~/.config/anki-tui/language`. The undo history starts again when the language changes, because Anki reads its own texts when
+it opens the collection.
+
+The system language is the one of the variables `LC_ALL`, `LC_MESSAGES`, `LANG` and `LANGUAGE`, in the usual order.
+
+### Everything else
+
+The other settings are in `~/.config/anki-tui/config.sh`, one `NAME=value` per line.
 
 | Name | Meaning | Default |
 |---|---|---|
@@ -154,6 +167,7 @@ Font, text colour, background and transparency come from your terminal profile.
 | `n` / `r` / `Delete` | New deck / rename / delete |
 | `y` | Sync with AnkiWeb |
 | `Ctrl+Z` | Undo |
+| `,` | Settings: language |
 | `?` / `q` | Help / quit |
 
 ### Study
@@ -204,13 +218,13 @@ search; a click on a column title sorts.
 
 | Menu | What is inside |
 |---|---|
-| **Modifica** (Edit) | Undo, redo, select all, select notes, invert, filtered deck, save this search |
-| **Note** (Notes) | Add, copy, duplicate, export, add and remove tags, mark, change note type, find duplicates, find and replace, delete |
-| **Carte** (Cards) | Change deck, set due date, grade now, reset, reposition, suspend, bury, flags, card info |
-| **Vai** (Go) | Search, sidebar, list, note, previous and next card |
-| **Vista** (View) | Cards or notes, columns, preview, show or hide sidebar and editor |
+| **Edit** | Undo, redo, select all, select notes, invert, filtered deck, save this search |
+| **Notes** | Add, copy, duplicate, export, add and remove tags, mark, change note type, find duplicates, find and replace, delete |
+| **Cards** | Change deck, set due date, grade now, reset, reposition, suspend, bury, flags, card info |
+| **Go** | Search, sidebar, list, note, previous and next card |
+| **View** | Cards or notes, columns, preview, show or hide sidebar and editor |
 | **FSRS** | See below |
-| **Aiuto** (Help) | Keys and search syntax |
+| **Help** | Keys and search syntax, language |
 
 ### FSRS menu
 
@@ -219,14 +233,14 @@ first entry. `Ctrl+Z` undoes the changes to the cards.
 
 | Entry | |
 |---|---|
-| **Giorni leggeri della settimana** | Easy days of each preset: *Normale*, *Ridotto* (reduced), *Minimo* (minimum) |
-| **Giorni leggeri in date precise** | Move cards away from chosen dates, such as an exam |
-| **Applica ora i giorni leggeri** | Move the cards already scheduled, too |
-| **Ripianifica…** | Reschedule recent cards, all of them, or the selected ones |
-| **Programma una pausa** | Move reviews after a break and spread them |
-| **Rimanda / Anticipa** | Postpone / advance some cards |
-| **Limita i ripassi al giorno** | Move reviews above a daily maximum (*Flatten*) |
-| **Distanzia le carte sorelle** | Keep cards of the same note apart |
+| **Easy days of the week** | Easy days of each preset: *Normal*, *Reduced*, *Minimum* |
+| **Easy days on specific dates** | Move cards away from chosen dates, such as an exam |
+| **Apply easy days now** | Move the cards already scheduled, too |
+| **Reschedule…** | Recent cards, all of them, or the selected ones |
+| **Schedule a break** | Move reviews after a break and spread them |
+| **Postpone / Advance** | Move some cards later / bring them forward |
+| **Limit reviews per day** | Move reviews above a daily maximum (*Flatten*) |
+| **Spread sibling cards** | Keep cards of the same note apart |
 
 Easy days and Anki's load balancer work during normal reviews without any of this: answers go
 through Anki's own scheduler.
@@ -268,6 +282,7 @@ closes. With a desktop profile, a full upload or download has to be done from An
 | `src/ui/window.rs` | The separate windows |
 | `src/ui/editor.rs`, `rich.rs`, `clipboard.rs` | Editor, formatted text, clipboard |
 | `src/ui/browser.rs`, `widgets.rs` | Browser; menus and forms |
+| `src/lang.rs` | Language: every text has its two versions side by side in the code |
 | `src/media_view.rs` | Pictures and audio |
 | `src/anki_backend.rs` | Connection to the Python process |
 | `scripts/anki_backend.py`, `anki_windows.py` | The Python process |
@@ -290,7 +305,7 @@ The Python scripts are compiled into the program: at run time only the `anki` li
 
 | Problem | |
 |---|---|
-| *“Anki è aperto…”* | Anki is using the collection: close it. If it is already closed, look for a window of anki-tui still open |
+| *“Anki is open…”* | Anki is using the collection: close it. If it is already closed, look for a window of anki-tui still open |
 | `No module named 'anki'` | `./install.sh --venv VERSION`, then set `ANKI_TUI_PYTHON="$HOME/.local/lib/anki-tui/venv/bin/python3"` in `config.sh` if the file already existed |
 | Pictures are made of blocks | Your terminal shows no pictures. Konsole, Kitty and WezTerm do. Inside `tmux` they do not work, and the start takes about three seconds: wait for the deck list before pressing keys |
 | Pictures are blurred on a scaled screen | Start it with `anki-tui --window` |

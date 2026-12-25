@@ -17,7 +17,8 @@ pub fn anki_dir() -> Result<PathBuf> {
     if let Some(dir) = profile_dir() {
         anyhow::ensure!(
             dir.join("collection.anki2").is_file(),
-            "profilo Anki non trovato: {}",
+            "{}: {}",
+            tr!("profilo Anki non trovato", "Anki profile not found"),
             dir.display()
         );
         return Ok(dir);

@@ -62,6 +62,7 @@ pub enum Modal {
     ConfirmDeleteDeck,
     ConfirmDeleteCard,
     Help,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,7 @@ pub struct App {
     pub should_quit: bool,
     pub screen: Screen,
     pub modal: Modal,
+    pub settings: widgets::Menu,
     pub status: String,
     pub decks: Vec<DeckCounts>,
     pub heatmap: crate::anki_backend::Heatmap,
@@ -154,6 +156,7 @@ impl App {
             should_quit: false,
             screen: Screen::DeckBrowser,
             modal: Modal::None,
+            settings: widgets::language_menu(),
             status: String::new(),
             decks: Vec::new(),
             heatmap: Default::default(),
@@ -207,9 +210,11 @@ impl App {
             last_rating: None,
         };
         if crate::sync::paths::migration_required() {
-            app.status =
+            app.status = tr!(
+                "Vecchia copia bloccata · premi y, fai l'accesso, poi F2 per scaricare da AnkiWeb",
                 "Legacy shadow is blocked · press y, sign in, then use F2 to download from AnkiWeb"
-                    .into();
+            )
+            .into();
         } else {
             app.refresh_decks()?;
             // Start on the deck in use, like the desktop deck list.
@@ -245,7 +250,7 @@ impl App {
     pub fn tick(&mut self) -> Result<()> {
         let result = browse::tick(self).and_then(|()| self.follow_changes());
         if let Err(error) = result {
-            self.status = format!("Errore: {error:#}");
+            self.status = trf!("Errore: {error:#}", "Error: {error:#}");
         }
         Ok(())
     }
@@ -254,6 +259,7 @@ impl App {
         if self.sync_busy || self.polled_at.elapsed().as_millis() < 300 {
             return Ok(());
         }
+        crate::lang::follow();
         self.polled_at = Instant::now();
         if self.store.uses_official_backend() && crate::anki_backend::changed() {
             self.refresh_decks()?;
@@ -381,6 +387,17 @@ impl App {
             Modal::Help => {
                 self.modal = Modal::None;
             }
+            Modal::Settings => match self.settings.key(key) {
+                widgets::Reply::Picked(id) => {
+                    self.modal = Modal::None;
+                    let code = id.trim_start_matches("language:");
+                    crate::lang::choose(crate::lang::Choice::parse(code))?;
+                    self.status = trf!("Lingua: {}", "Language: {}", crate::lang::choice().label());
+                    self.refresh_decks()?;
+                }
+                widgets::Reply::Stay => {}
+                _ => self.modal = Modal::None,
+            },
             Modal::CreateDeck | Modal::RenameDeck => match key.code {
                 KeyCode::Esc => {
                     self.modal = Modal::None;
@@ -389,22 +406,32 @@ impl App {
                 KeyCode::Enter => {
                     let name = self.modal_input.value().trim().to_string();
                     if name.is_empty() {
-                        self.status = "Deck name cannot be empty".into();
+                        self.status = tr!(
+                            "Il nome del mazzo non può essere vuoto",
+                            "Deck name cannot be empty"
+                        )
+                        .into();
                     } else if self.modal == Modal::CreateDeck {
                         match self.store.create_deck(&name) {
                             Ok(_) => {
-                                self.status = format!("Created deck '{name}'");
+                                self.status =
+                                    trf!("Creato il mazzo «{name}»", "Created deck '{name}'");
                                 self.refresh_decks()?;
                             }
-                            Err(e) => self.status = format!("Create failed: {e}"),
+                            Err(e) => {
+                                self.status = trf!("Mazzo non creato: {e}", "Create failed: {e}")
+                            }
                         }
                     } else if let Some(id) = self.current_deck_id() {
                         match self.store.rename_deck(id, &name) {
                             Ok(()) => {
-                                self.status = format!("Renamed to '{name}'");
+                                self.status = trf!("Rinominato in «{name}»", "Renamed to '{name}'");
                                 self.refresh_decks()?;
                             }
-                            Err(e) => self.status = format!("Rename failed: {e}"),
+                            Err(e) => {
+                                self.status =
+                                    trf!("Mazzo non rinominato: {e}", "Rename failed: {e}")
+                            }
                         }
                     }
                     self.modal = Modal::None;
@@ -419,10 +446,13 @@ impl App {
                     if let Some(id) = self.current_deck_id() {
                         match self.store.delete_deck(id) {
                             Ok(()) => {
-                                self.status = "Deck deleted".into();
+                                self.status = tr!("Mazzo eliminato", "Deck deleted").into();
                                 self.refresh_decks()?;
                             }
-                            Err(e) => self.status = format!("Delete failed: {e}"),
+                            Err(e) => {
+                                self.status =
+                                    trf!("Eliminazione non riuscita: {e}", "Delete failed: {e}")
+                            }
                         }
                     }
                     self.modal = Modal::None;
@@ -434,7 +464,7 @@ impl App {
                     if let Some(card_id) = self.edit_card_id {
                         match self.store.delete_card(card_id) {
                             Ok(()) => {
-                                self.status = "Card deleted".into();
+                                self.status = tr!("Carta eliminata", "Card deleted").into();
                                 if self.edit_return == Screen::Study {
                                     edit::after_delete_from_study(self)?;
                                 } else {
@@ -442,7 +472,10 @@ impl App {
                                     browse::reload(self)?;
                                 }
                             }
-                            Err(e) => self.status = format!("Delete failed: {e}"),
+                            Err(e) => {
+                                self.status =
+                                    trf!("Eliminazione non riuscita: {e}", "Delete failed: {e}")
+                            }
                         }
                     }
                     self.modal = Modal::None;
@@ -530,15 +563,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
 fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
     let title = match app.screen {
-        Screen::DeckBrowser => "anki-tui · Decks",
-        Screen::Study => "anki-tui · Study",
-        Screen::Overview => "anki-tui · Deck",
-        Screen::AddNote => "anki-tui · Add",
-        Screen::Browse => "anki-tui · Browse",
-        Screen::Stats => "anki-tui · Stats",
-        Screen::EditNote => "anki-tui · Edit",
-        Screen::DeckOptions => "anki-tui · Deck Options",
-        Screen::Sync => "anki-tui · AnkiWeb Sync",
+        Screen::DeckBrowser => tr!("anki-tui · Mazzi", "anki-tui · Decks"),
+        Screen::Study => tr!("anki-tui · Studio", "anki-tui · Study"),
+        Screen::Overview => tr!("anki-tui · Mazzo", "anki-tui · Deck"),
+        Screen::AddNote => tr!("anki-tui · Aggiungi", "anki-tui · Add"),
+        Screen::Browse => tr!("anki-tui · Cerca", "anki-tui · Browse"),
+        Screen::Stats => tr!("anki-tui · Statistiche", "anki-tui · Stats"),
+        Screen::EditNote => tr!("anki-tui · Modifica", "anki-tui · Edit"),
+        Screen::DeckOptions => tr!("anki-tui · Opzioni del mazzo", "anki-tui · Deck Options"),
+        Screen::Sync => tr!(
+            "anki-tui · Sincronizzazione con AnkiWeb",
+            "anki-tui · AnkiWeb Sync"
+        ),
     };
     let line = Line::from(vec![
         Span::styled(
@@ -548,7 +584,10 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled("? aiuto", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            tr!("? aiuto", "? help"),
+            Style::default().fg(Color::DarkGray),
+        ),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -556,17 +595,29 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let hints = match app.screen {
         Screen::DeckBrowser => {
-            "Invio studia · Ctrl+↑/↓ nuove di oggi · a aggiungi · b cerca · y sync · ? aiuto"
+            tr!("Invio studia · Ctrl+↑/↓ nuove di oggi · a aggiungi · b cerca · y sync · , impostazioni · ? aiuto", "Enter studies · Ctrl+↑/↓ new today · a add · b browse · y sync · , settings · ? help")
         }
         Screen::Study | Screen::Overview => "",
-        Screen::AddNote => "Tab campo · Ctrl+o immagine · Invio salva · Esc indietro",
+        Screen::AddNote => tr!(
+            "Tab campo · Ctrl+o immagine · Invio salva · Esc indietro",
+            "Tab field · Ctrl+o image · Enter saves · Esc back"
+        ),
         Screen::Browse => {
-            "/ cerca · Invio modifica · s sospendi · Canc elimina · Ctrl+z annulla · Esc indietro"
+            tr!("/ cerca · Invio modifica · s sospendi · Canc elimina · Ctrl+z annulla · Esc indietro", "/ search · Enter edits · s suspend · Del deletes · Ctrl+z undo · Esc back")
         }
-        Screen::Stats => "Esc indietro",
-        Screen::EditNote => "Tab campo · Ctrl+o immagine · Ctrl+s salva · Ctrl+d elimina · Esc",
-        Screen::DeckOptions => "Tab campo · Invio salva · Esc indietro",
-        Screen::Sync => "F1 login · F5 sync · F6 media · F2/F3 completa · Esc",
+        Screen::Stats => tr!("Esc indietro", "Esc back"),
+        Screen::EditNote => tr!(
+            "Tab campo · Ctrl+o immagine · Ctrl+s salva · Ctrl+d elimina · Esc",
+            "Tab field · Ctrl+o image · Ctrl+s saves · Ctrl+d deletes · Esc"
+        ),
+        Screen::DeckOptions => tr!(
+            "Tab campo · Invio salva · Esc indietro",
+            "Tab field · Enter saves · Esc back"
+        ),
+        Screen::Sync => tr!(
+            "F1 login · F5 sync · F6 media · F2/F3 completa · Esc",
+            "F1 login · F5 sync · F6 media · F2/F3 full · Esc"
+        ),
     };
     let lines = vec![
         Line::default(),
@@ -579,7 +630,11 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_modal(frame: &mut Frame, area: Rect, app: &mut App) {
+    if app.modal == Modal::Settings {
+        app.settings.draw(frame, area);
+        return;
+    }
     let popup = match app.modal {
         Modal::Help => common::centered(area, 68, common::help_text().lines().count() as u16 + 2),
         _ => common::centered(area, 70, 8),
@@ -589,25 +644,27 @@ fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
     match app.modal {
         Modal::Help => {
             let help = Paragraph::new(common::help_text())
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(" Aiuto · un tasto per chiudere "),
-                )
+                .block(Block::default().borders(Borders::ALL).title(tr!(
+                    " Aiuto · un tasto per chiudere ",
+                    " Help · any key closes "
+                )))
                 .style(Style::default());
             frame.render_widget(help, popup);
         }
         Modal::CreateDeck | Modal::RenameDeck => {
             let title = if app.modal == Modal::CreateDeck {
-                " New Deck "
+                tr!(" Nuovo mazzo ", " New Deck ")
             } else {
-                " Rename Deck "
+                tr!(" Rinomina il mazzo ", " Rename Deck ")
             };
             let body = Paragraph::new(vec![
-                Line::from("Enter deck name:"),
+                Line::from(tr!("Nome del mazzo:", "Enter deck name:")),
                 Line::from(app.modal_input.value()),
                 Line::from(""),
-                Line::from("Enter confirm · Esc cancel"),
+                Line::from(tr!(
+                    "Invio conferma · Esc annulla",
+                    "Enter confirm · Esc cancel"
+                )),
             ])
             .block(Block::default().borders(Borders::ALL).title(title));
             frame.render_widget(body, popup);
@@ -628,32 +685,44 @@ fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
                 .map(|d| d.name.as_str())
                 .unwrap_or("?");
             let body = Paragraph::new(vec![
-                Line::from(format!("Delete deck '{name}' and all its cards?")),
+                Line::from(trf!(
+                    "Eliminare il mazzo «{name}» e tutte le sue carte?",
+                    "Delete deck '{name}' and all its cards?"
+                )),
                 Line::from(""),
-                Line::from("y confirm · any other key cancel"),
+                Line::from(tr!(
+                    "y conferma · un altro tasto annulla",
+                    "y confirm · any other key cancel"
+                )),
             ])
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" Confirm Delete ")
+                    .title(tr!(" Conferma l'eliminazione ", " Confirm Delete "))
                     .border_style(Style::default().fg(Color::Red)),
             );
             frame.render_widget(body, popup);
         }
         Modal::ConfirmDeleteCard => {
             let body = Paragraph::new(vec![
-                Line::from("Eliminare questa nota e tutte le sue carte? (Ctrl+z annulla)"),
+                Line::from(tr!(
+                    "Eliminare questa nota e tutte le sue carte? (Ctrl+z annulla)",
+                    "Delete this note and all its cards? (Ctrl+z undoes)"
+                )),
                 Line::from(""),
-                Line::from("y confirm · any other key cancel"),
+                Line::from(tr!(
+                    "y conferma · un altro tasto annulla",
+                    "y confirm · any other key cancel"
+                )),
             ])
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" Confirm Delete ")
+                    .title(tr!(" Conferma l'eliminazione ", " Confirm Delete "))
                     .border_style(Style::default().fg(Color::Red)),
             );
             frame.render_widget(body, popup);
         }
-        Modal::None => {}
+        Modal::Settings | Modal::None => {}
     }
 }

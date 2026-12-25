@@ -60,7 +60,10 @@ fn save(app: &mut App) -> Result<()> {
             rev_per_day,
         },
     )?;
-    app.status = format!("Options saved (new {new_per_day}/day, review {rev_per_day}/day)");
+    app.status = trf!(
+        "Opzioni salvate (nuove {new_per_day} al giorno, ripassi {rev_per_day} al giorno)",
+        "Options saved (new {new_per_day}/day, review {rev_per_day}/day)"
+    );
     app.refresh_decks()?;
     app.screen = Screen::DeckBrowser;
     Ok(())
@@ -81,10 +84,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     .areas::<4>(area);
 
     frame.render_widget(
-        Paragraph::new(format!("Deck: {deck_name}")).block(
+        Paragraph::new(trf!("Mazzo: {deck_name}", "Deck: {deck_name}")).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Deck Options "),
+                .title(tr!(" Opzioni del mazzo ", " Deck Options ")),
         ),
         chunks[0],
     );
@@ -92,21 +95,28 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     draw_input_field(
         frame,
         chunks[1],
-        " New cards/day ",
+        tr!(" Carte nuove al giorno ", " New cards/day "),
         &app.options_new,
         app.options_field == OptionsField::NewPerDay,
     );
     draw_input_field(
         frame,
         chunks[2],
-        " Review cards/day ",
+        tr!(" Ripassi al giorno ", " Review cards/day "),
         &app.options_rev,
         app.options_field == OptionsField::RevPerDay,
     );
 
     frame.render_widget(
-        Paragraph::new("Limits apply when building the study queue (Anki-style daily caps).")
-            .block(Block::default().borders(Borders::ALL).title(" Note ")),
+        Paragraph::new(tr!(
+            "I limiti valgono quando si prepara lo studio del giorno, come in Anki.",
+            "Limits apply when building the study queue (Anki-style daily caps)."
+        ))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(tr!(" Nota ", " Note ")),
+        ),
         chunks[3],
     );
 }

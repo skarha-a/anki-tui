@@ -758,13 +758,17 @@ impl MediaSession {
             })
             .collect();
         if sounds.is_empty() {
-            return Ok("No audio on this side".into());
+            return Ok(tr!("Nessun audio su questo lato", "No audio on this side").into());
         }
         let paths: Result<Vec<_>, _> = sounds.iter().map(|f| media_path(f)).collect();
         let paths = paths?;
         self.stop_audio();
         self.play_mpv_playlist(&paths)?;
-        Ok(format!("Playing {} file(s) via mpv", paths.len()))
+        Ok(trf!(
+            "Riproduzione con mpv: {} file",
+            "Playing {} file(s) via mpv",
+            paths.len()
+        ))
     }
 
     fn play_mpv_playlist(&mut self, paths: &[PathBuf]) -> Result<()> {

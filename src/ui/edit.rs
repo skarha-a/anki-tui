@@ -36,7 +36,7 @@ pub fn open_from_study(app: &mut App) -> Result<()> {
     set_edit_fields(app, card.fields, card.tags);
     clear_edit_preview(app);
     app.screen = Screen::EditNote;
-    app.status = "Editing current card".into();
+    app.status = tr!("Modifica della carta attuale", "Editing current card").into();
     Ok(())
 }
 
@@ -64,7 +64,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             if app.edit_focus < app.edit_fields.len() {
                 app.pending_external = PendingExternal::YaziPickImage;
             } else {
-                app.status = "Switch to a note field to insert an image".into();
+                app.status = tr!(
+                    "Le immagini vanno in un campo della nota",
+                    "Switch to a note field to insert an image"
+                )
+                .into();
             }
         }
         KeyCode::Enter if app.edit_focus < app.edit_fields.len() => {
@@ -93,7 +97,11 @@ pub fn insert_image_via_yazi(app: &mut App) -> Result<Option<String>> {
     let fname = media_import::import_media_file(&path)?;
     let tag = media_import::img_tag(&fname);
     if app.edit_focus >= app.edit_fields.len() {
-        app.status = "Images go in note fields, not Tags".into();
+        app.status = tr!(
+            "Le immagini vanno nei campi, non nelle etichette",
+            "Images go in note fields, not Tags"
+        )
+        .into();
         return Ok(None);
     }
     let input = &mut app.edit_fields[app.edit_focus].1;
@@ -153,12 +161,16 @@ fn save(app: &mut App) -> Result<()> {
         })
         .collect();
     if fields.is_empty() {
-        app.status = "Note has no editable fields".into();
+        app.status = tr!(
+            "La nota non ha campi modificabili",
+            "Note has no editable fields"
+        )
+        .into();
         return Ok(());
     }
     let tags = app.edit_tags.value().to_string();
     app.store.update_note_fields(note_id, &fields, &tags)?;
-    app.status = "Note saved".into();
+    app.status = tr!("Nota salvata", "Note saved").into();
 
     if let Some(card) = app.study_queue.get_mut(app.study_index) {
         if card.card.note_id == note_id {
@@ -185,14 +197,14 @@ fn return_from_edit(app: &mut App, saved: bool) -> Result<()> {
             }
             app.screen = Screen::Study;
             if !saved {
-                app.status = "Edit cancelled".into();
+                app.status = tr!("Modifica annullata", "Edit cancelled").into();
             }
         }
         _ => {
             app.screen = Screen::Browse;
             super::browse::reload(app)?;
             if saved {
-                app.status = "Note saved".into();
+                app.status = tr!("Nota salvata", "Note saved").into();
             }
         }
     }
@@ -226,10 +238,18 @@ pub fn after_delete_from_study(app: &mut App) -> Result<()> {
 
     if app.study_queue.is_empty() {
         app.screen = Screen::DeckBrowser;
-        app.status = "Card deleted · no cards left in queue".into();
+        app.status = tr!(
+            "Carta eliminata · non ne restano da studiare",
+            "Card deleted · no cards left in queue"
+        )
+        .into();
     } else {
         app.screen = Screen::Study;
-        app.status = "Card deleted · continued study".into();
+        app.status = tr!(
+            "Carta eliminata · si continua",
+            "Card deleted · continued study"
+        )
+        .into();
     }
     Ok(())
 }
@@ -250,12 +270,22 @@ fn draw_editor_pane(frame: &mut Frame, area: Rect, app: &App) {
     .areas::<3>(area);
 
     let hint = if app.edit_return == Screen::Study {
-        "From study · Tab fields · Ctrl+s save · Esc"
+        tr!(
+            "Dallo studio · Tab campi · Ctrl+s salva · Esc",
+            "From study · Tab fields · Ctrl+s save · Esc"
+        )
     } else {
-        "Tab fields · Ctrl+s save · Esc"
+        tr!(
+            "Tab campi · Ctrl+s salva · Esc",
+            "Tab fields · Ctrl+s save · Esc"
+        )
     };
     frame.render_widget(
-        Paragraph::new(hint).block(Block::default().borders(Borders::ALL).title(" Edit ")),
+        Paragraph::new(hint).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(tr!(" Modifica ", " Edit ")),
+        ),
         chunks[0],
     );
 
@@ -267,20 +297,25 @@ fn draw_editor_pane(frame: &mut Frame, area: Rect, app: &App) {
         draw_multiline_input_field(
             frame,
             chunks[1],
-            &format!(" Field {position}/{} · {name} ", app.edit_fields.len()),
+            &trf!(
+                " Campo {position}/{} · {name} ",
+                " Field {position}/{} · {name} ",
+                app.edit_fields.len()
+            ),
             input,
             app.edit_focus < app.edit_fields.len(),
         );
     } else {
         frame.render_widget(
-            Paragraph::new("No fields").block(Block::default().borders(Borders::ALL)),
+            Paragraph::new(tr!("Nessun campo", "No fields"))
+                .block(Block::default().borders(Borders::ALL)),
             chunks[1],
         );
     }
     draw_input_field(
         frame,
         chunks[2],
-        " Tags ",
+        tr!(" Etichette ", " Tags "),
         &app.edit_tags,
         app.edit_focus == app.edit_fields.len(),
     );
@@ -340,7 +375,7 @@ fn draw_preview_pane(frame: &mut Frame, area: Rect, app: &mut App) {
             back_document: back_document.as_ref(),
             answer_shown,
             answer_includes_question,
-            title_prefix: Some("Field preview"),
+            title_prefix: Some(tr!("Anteprima del campo", "Field preview")),
         },
         Some(&mut app.media),
     );
@@ -349,10 +384,11 @@ fn draw_preview_pane(frame: &mut Frame, area: Rect, app: &mut App) {
         .edit_fields
         .get(app.edit_focus)
         .map(|field| field.0.as_str())
-        .unwrap_or("Tags");
+        .unwrap_or(tr!("Etichette", "Tags"));
     let tip = Line::from(vec![
-        Span::styled("Editing", Style::default().fg(Color::Cyan)),
-        Span::raw(format!(
+        Span::styled(tr!("Modifica", "Editing"), Style::default().fg(Color::Cyan)),
+        Span::raw(trf!(
+            "  ·  {field_name}  ·  gli altri campi restano come sono",
             "  ·  {field_name}  ·  all note fields are preserved"
         )),
     ]);
@@ -397,7 +433,7 @@ fn refresh_edit_preview(app: &mut App) {
         Err(error) => {
             app.edit_preview = None;
             app.edit_preview_key = key;
-            let message = format!("preview: {error:#}");
+            let message = trf!("anteprima: {error:#}", "preview: {error:#}");
             if app.status != message {
                 app.status = message;
             }

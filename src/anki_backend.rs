@@ -22,6 +22,16 @@ const HELPER: &str = concat!(
 );
 const PROGRESS_PREFIX: &str = "ANKI_TUI_PROGRESS ";
 
+/// The helper program, in the language of the interface.
+fn helper() -> Command {
+    let mut command = Command::new(python_bin());
+    command
+        .env("ANKI_TUI_LANGUAGE", crate::lang::code())
+        .arg("-c")
+        .arg(HELPER);
+    command
+}
+
 fn python_bin() -> PathBuf {
     static PYTHON: OnceLock<PathBuf> = OnceLock::new();
     PYTHON
@@ -169,9 +179,7 @@ impl Server {
                     bail!("official Anki backend stopped unexpectedly");
                 }
                 child = Some(
-                    Command::new(python_bin())
-                        .arg("-c")
-                        .arg(HELPER)
+                    helper()
                         .arg("serve")
                         .arg(crate::sync::paths::anki2_path()?)
                         .arg(&address)
@@ -212,6 +220,14 @@ pub fn shutdown() {
     if let Some(mut running) = server().take() {
         let _ = running.request(br#"{"action":"bye"}"#);
     }
+}
+
+/// Tell the running helper which language to answer in; a new one is told when it starts.
+pub fn set_language(code: &str) -> Result<()> {
+    if server().is_none() {
+        return Ok(());
+    }
+    call("language", json!({ "code": code }))
 }
 
 /// Another window changed the collection since the last time.
@@ -276,9 +292,7 @@ fn call_at<T: DeserializeOwned>(collection: &Path, action: &str, args: Value) ->
         "args": args,
     }))?;
 
-    let mut child = Command::new(python_bin())
-        .arg("-c")
-        .arg(HELPER)
+    let mut child = helper()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -326,9 +340,7 @@ fn call_at_with_progress<T: DeserializeOwned>(
         "args": args,
     }))?;
 
-    let mut child = Command::new(python_bin())
-        .arg("-c")
-        .arg(HELPER)
+    let mut child = helper()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

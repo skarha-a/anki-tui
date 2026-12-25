@@ -12,7 +12,14 @@ from collections import Counter
 from anki.collection import SearchNode
 from anki.utils import ids2str
 
-FLAGS = ["Nessuna", "Rossa", "Arancione", "Verde", "Blu", "Rosa", "Turchese", "Viola"]
+FLAGS = (
+    ["Nessuna", "Rossa", "Arancione", "Verde", "Blu", "Rosa", "Turchese", "Viola"],
+    ["None", "Red", "Orange", "Green", "Blue", "Pink", "Turquoise", "Purple"],
+)
+
+
+def flags() -> list[str]:
+    return FLAGS[0] if italian() else FLAGS[1]
 
 
 # ------------------------------------------------------------------ daily scores (add-on)
@@ -252,11 +259,19 @@ class Server:
             self.close()
             self.released_by = client
             return None
+        if action == "language":
+            if args["code"] != LANGUAGE:
+                # Anki decides the language of its texts (columns, undo) when it opens.
+                self.close()
+                set_language(args["code"])
+                for other in self.clients.values():
+                    other.changed = True
+            return None
         if action == "take_back":
             self.take_back()
             return None
         if self.released_by is not None:
-            raise RuntimeError("sincronizzazione in corso, riprova tra poco")
+            raise RuntimeError("sincronizzazione in corso, riprova tra poco" if italian() else "sync in progress, try again shortly")
         col = self.open()
         before = col.db.scalar("select mod from col")
         try:
@@ -271,15 +286,12 @@ class Server:
 def serve(path: str, address: str) -> None:
     import signal
 
-    import anki.lang
-
     try:
         os.setsid()  # closing the terminal of one window must not end the others
     except OSError:
         pass
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    anki.lang.set_lang("it_IT")
     Server(path, address).run()
 
 
@@ -379,32 +391,32 @@ def sidebar(col, _args: dict) -> list[dict]:
         ]
         types_.append(node(notetype["name"], search, "notetype", str(notetype["id"]), children))
     return [
-        node("Ricerche salvate", kind="saved_root", children=[
+        node(("Ricerche salvate" if italian() else "Saved searches"), kind="saved_root", children=[
             node(name, search, "saved", name) for name, search in sorted(saved.items())
         ]),
-        node("Oggi", children=[
-            node("In scadenza", "is:due"),
-            node("Aggiunte", "added:1"),
-            node("Modificate", "edited:1"),
-            node("Studiate", "rated:1"),
-            node("Primo ripasso", "introduced:1"),
-            node("Riprogrammate", "resched:1"),
+        node(("Oggi" if italian() else "Today"), children=[
+            node(("In scadenza" if italian() else "Due"), "is:due"),
+            node(("Aggiunte" if italian() else "Added"), "added:1"),
+            node(("Modificate" if italian() else "Edited"), "edited:1"),
+            node(("Studiate" if italian() else "Studied"), "rated:1"),
+            node(("Primo ripasso" if italian() else "First review"), "introduced:1"),
+            node(("Riprogrammate" if italian() else "Rescheduled"), "resched:1"),
             node("Again", "rated:1:1"),
-            node("Arretrate", "is:due -is:learn prop:due<0"),
+            node(("Arretrate" if italian() else "Overdue"), "is:due -is:learn prop:due<0"),
         ]),
-        node("Flag", children=[
-            node(name, f"flag:{i}", "flag", str(i)) for i, name in enumerate(FLAGS)
+        node(("Flag" if italian() else "Flags"), children=[
+            node(name, f"flag:{i}", "flag", str(i)) for i, name in enumerate(flags())
         ]),
-        node("Stato carta", children=[
-            node("Nuove", "is:new"),
-            node("In apprendimento", "is:learn"),
-            node("Da ripassare", "is:review"),
-            node("Sospese", "is:suspended"),
-            node("Sepolte", "is:buried"),
+        node(("Stato carta" if italian() else "Card state"), children=[
+            node(("Nuove" if italian() else "New"), "is:new"),
+            node(("In apprendimento" if italian() else "Learning"), "is:learn"),
+            node(("Da ripassare" if italian() else "To review"), "is:review"),
+            node(("Sospese" if italian() else "Suspended"), "is:suspended"),
+            node(("Sepolte" if italian() else "Buried"), "is:buried"),
         ]),
-        node("Mazzi", kind="deck_root", children=[node("Mazzo attuale", "deck:current"), *decks(col.decks.deck_tree())]),
-        node("Tipi di nota", children=types_),
-        node("Etichette", kind="tag_root", children=[node("Senza etichette", "tag:none"), *tags(col.tags.tree(), "")]),
+        node(("Mazzi" if italian() else "Decks"), kind="deck_root", children=[node(("Mazzo attuale" if italian() else "Current deck"), "deck:current"), *decks(col.decks.deck_tree())]),
+        node(("Tipi di nota" if italian() else "Note types"), kind="types_root", children=types_),
+        node(("Etichette" if italian() else "Tags"), kind="tag_root", children=[node(("Senza etichette" if italian() else "Untagged"), "tag:none"), *tags(col.tags.tree(), "")]),
     ]
 
 
@@ -482,38 +494,38 @@ def card_info(col, args: dict) -> list[str]:
     data = col.card_stats_data(int(args["card_id"]))
     day = lambda seconds: datetime.fromtimestamp(seconds).strftime("%d/%m/%Y")  # noqa: E731
     out = [
-        f"Aggiunta          {day(data.added)}",
-        f"Mazzo             {data.deck}",
-        f"Tipo di nota      {data.notetype} · {data.card_type}",
+        (f"Aggiunta          {day(data.added)}" if italian() else f"Added             {day(data.added)}"),
+        (f"Mazzo             {data.deck}" if italian() else f"Deck              {data.deck}"),
+        (f"Tipo di nota      {data.notetype} · {data.card_type}" if italian() else f"Note type         {data.notetype} · {data.card_type}"),
     ]
     if data.HasField("first_review"):
-        out.append(f"Primo ripasso     {day(data.first_review)}")
-        out.append(f"Ultimo ripasso    {day(data.latest_review)}")
+        out.append(f"Primo ripasso     {day(data.first_review)}" if italian() else f"First review      {day(data.first_review)}")
+        out.append(f"Ultimo ripasso    {day(data.latest_review)}" if italian() else f"Latest review     {day(data.latest_review)}")
     if data.HasField("due_date"):
-        out.append(f"Scadenza          {day(data.due_date)}")
+        out.append(f"Scadenza          {day(data.due_date)}" if italian() else f"Due               {day(data.due_date)}")
     if data.HasField("due_position"):
-        out.append(f"Posizione         {data.due_position}")
+        out.append(f"Posizione         {data.due_position}" if italian() else f"Position          {data.due_position}")
     if data.interval:
-        out.append(f"Intervallo        {data.interval} giorni")
+        out.append(f"Intervallo        {data.interval} giorni" if italian() else f"Interval          {data.interval} days")
     if data.HasField("memory_state"):
-        out.append(f"Stabilità         {data.memory_state.stability:.1f} giorni")
-        out.append(f"Difficoltà        {(data.memory_state.difficulty - 1) / 9 * 100:.0f}%")
+        out.append(f"Stabilità         {data.memory_state.stability:.1f} giorni" if italian() else f"Stability         {data.memory_state.stability:.1f} days")
+        out.append(f"Difficoltà        {(data.memory_state.difficulty - 1) / 9 * 100:.0f}%" if italian() else f"Difficulty        {(data.memory_state.difficulty - 1) / 9 * 100:.0f}%")
         if data.HasField("fsrs_retrievability"):
-            out.append(f"Richiamabilità    {data.fsrs_retrievability * 100:.0f}%")
+            out.append(f"Richiamabilità    {data.fsrs_retrievability * 100:.0f}%" if italian() else f"Retrievability    {data.fsrs_retrievability * 100:.0f}%")
     elif data.ease:
-        out.append(f"Facilità          {data.ease / 10:.0f}%")
+        out.append(f"Facilità          {data.ease / 10:.0f}%" if italian() else f"Ease              {data.ease / 10:.0f}%")
     out += [
-        f"Ripassi / errori  {data.reviews} / {data.lapses}",
-        f"Tempo             {data.average_secs:.1f} s in media · {data.total_secs / 60:.1f} min in tutto",
-        f"Carta / nota      {data.card_id} / {data.note_id}",
+        (f"Ripassi / errori  {data.reviews} / {data.lapses}" if italian() else f"Reviews / lapses  {data.reviews} / {data.lapses}"),
+        (f"Tempo             {data.average_secs:.1f} s in media · {data.total_secs / 60:.1f} min in tutto" if italian() else f"Time              {data.average_secs:.1f} s on average · {data.total_secs / 60:.1f} min in total"),
+        (f"Carta / nota      {data.card_id} / {data.note_id}" if italian() else f"Card / note       {data.card_id} / {data.note_id}"),
         "",
-        "Data               Voto   Intervallo   Tempo",
+        ("Data               Voto   Intervallo   Tempo" if italian() else "Date               Grade  Interval     Time"),
     ]
     for entry in data.revlog:
         when = datetime.fromtimestamp(entry.time).strftime("%d/%m/%Y %H:%M")
         vote = ["-", "Again", "Hard", "Good", "Easy"][min(entry.button_chosen, 4)]
         span = entry.interval
-        text = f"{span // 86400} g" if span >= 86400 else f"{span // 60} min"
+        text = (f"{span // 86400} g" if italian() else f"{span // 86400} d") if span >= 86400 else f"{span // 60} min"
         out.append(f"{when}   {vote:<6} {text:<12} {entry.taken_secs:.1f} s")
     return out
 
@@ -583,63 +595,63 @@ def operation(col, args: dict) -> str:
         current = args.get("current")
     card = lambda: col.get_card(current or cids[0])  # noqa: E731
     count = lambda n, one, many: f"{n} {one if n == 1 else many}"  # noqa: E731
-    cards = count(len(cids), "carta", "carte")
-    notes = count(len(nids), "nota", "note")
+    cards = count(len(cids), ("carta" if italian() else "card"), ("carte" if italian() else "cards"))
+    notes = count(len(nids), ("nota" if italian() else "note"), ("note" if italian() else "notes"))
     if ids == [] and op not in GLOBAL_OPERATIONS:
-        return "Nessuna carta selezionata"
+        return ("Nessuna carta selezionata" if italian() else "No card selected")
 
     if op == "suspend":
         if card().queue == -1:
             col.sched.unsuspend_cards(cids)
-            return f"{cards}: riattivate"
+            return (f"{cards}: riattivate" if italian() else f"{cards}: unsuspended")
         col.sched.suspend_cards(cids)
-        return f"{cards}: sospese"
+        return (f"{cards}: sospese" if italian() else f"{cards}: suspended")
     if op == "bury":
         if card().queue in (-2, -3):
             col.sched.unbury_cards(cids)
-            return f"{cards}: dissepolte"
+            return (f"{cards}: dissepolte" if italian() else f"{cards}: unburied")
         col.sched.bury_cards(cids)
-        return f"{cards}: sepolte fino a domani"
+        return (f"{cards}: sepolte fino a domani" if italian() else f"{cards}: buried until tomorrow")
     if op == "flag":
         flag = int(value[0])
         flag = 0 if card().user_flag() == flag else flag
         col.set_user_flag_for_cards(flag, cids)
-        return f"{cards}: flag {FLAGS[flag].lower()}"
+        return f"{cards}: flag {flags()[flag].lower()}"
     if op == "mark":
         if card().note().has_tag("marked"):
             col.tags.bulk_remove(nids, "marked")
-            return f"{notes}: segno tolto"
+            return (f"{notes}: segno tolto" if italian() else f"{notes}: unmarked")
         col.tags.bulk_add(nids, "marked")
-        return f"{notes}: segnate"
+        return (f"{notes}: segnate" if italian() else f"{notes}: marked")
     if op == "delete":
-        return f"Eliminate {col.remove_notes(nids).count} note"
+        return (f"Eliminate {col.remove_notes(nids).count} note" if italian() else f"Deleted {col.remove_notes(nids).count} notes")
     if op == "add_tags":
-        return f"Etichette aggiunte a {col.tags.bulk_add(nids, value[0]).count} note"
+        return (f"Etichette aggiunte a {col.tags.bulk_add(nids, value[0]).count} note" if italian() else f"Tags added to {col.tags.bulk_add(nids, value[0]).count} notes")
     if op == "remove_tags":
-        return f"Etichette tolte da {col.tags.bulk_remove(nids, value[0]).count} note"
+        return (f"Etichette tolte da {col.tags.bulk_remove(nids, value[0]).count} note" if italian() else f"Tags removed from {col.tags.bulk_remove(nids, value[0]).count} notes")
     if op == "clear_tags":
-        return f"Tolte {col.tags.clear_unused_tags().count} etichette inutilizzate"
+        return (f"Tolte {col.tags.clear_unused_tags().count} etichette inutilizzate" if italian() else f"Cleared {col.tags.clear_unused_tags().count} unused tags")
     if op == "deck":
         deck_id = col.decks.id(value[0].strip())
-        return f"Spostate {col.set_deck(cids, deck_id).count} carte in {value[0]}"
+        return (f"Spostate {col.set_deck(cids, deck_id).count} carte in {value[0]}" if italian() else f"Moved {col.set_deck(cids, deck_id).count} cards to {value[0]}")
     if op == "due":
         col.sched.set_due_date(cids, value[0].strip())
-        return f"{cards}: scadenza impostata"
+        return (f"{cards}: scadenza impostata" if italian() else f"{cards}: due date set")
     if op == "forget":
         col.sched.schedule_cards_as_new(cids, restore_position=value[0] == "1", reset_counts=value[1] == "1")
-        return f"{cards}: riportate a nuove"
+        return (f"{cards}: riportate a nuove" if italian() else f"{cards}: reset to new")
     if op == "reposition":
         changed = col.sched.reposition_new_cards(
             cids, starting_from=int(value[0]), step_size=int(value[1]),
             randomize=value[2] == "1", shift_existing=value[3] == "1",
         )
-        return f"Riposizionate {changed.count} carte nuove"
+        return (f"Riposizionate {changed.count} carte nuove" if italian() else f"Repositioned {changed.count} new cards")
     if op == "grade":
         rating = [CardAnswer.AGAIN, CardAnswer.HARD, CardAnswer.GOOD, CardAnswer.EASY][int(value[0]) - 1]
         col._backend.grade_now(card_ids=cids, rating=rating)
-        return f"{cards}: voto dato"
+        return (f"{cards}: voto dato" if italian() else f"{cards}: graded")
     if op == "copy":
-        undo = col.add_custom_undo_entry("Duplica note")
+        undo = col.add_custom_undo_entry("Duplica note" if italian() else "Duplicate notes")
         for nid in nids:
             source = col.get_note(nid)
             first = source.cards()[0]
@@ -647,18 +659,18 @@ def operation(col, args: dict) -> str:
             note.fields, note.tags = list(source.fields), list(source.tags)
             col.add_note(note, first.odid or first.did)
         col.merge_undo_entries(undo)
-        return f"{notes}: duplicate"
+        return (f"{notes}: duplicate" if italian() else f"{notes}: duplicated")
     if op == "notetype":
         old = {col.get_note(nid).mid for nid in nids}
         if len(old) > 1:
-            raise ValueError("seleziona note dello stesso tipo")
+            raise ValueError("seleziona note dello stesso tipo" if italian() else "select notes of the same type")
         info = col.models.change_notetype_info(
             old_notetype_id=old.pop(), new_notetype_id=col.models.id_for_name(value[0])
         )
         request = info.input
         request.note_ids.extend(nids)
         col.models.change_notetype_of_notes(request)
-        return f"{notes}: ora di tipo {value[0]}"
+        return (f"{notes}: ora di tipo {value[0]}" if italian() else f"{notes}: type is now {value[0]}")
     if op == "replace":
         search, replacement, field, regex, case, only = value
         targets = nids if only == "1" else col.find_notes("")
@@ -666,7 +678,7 @@ def operation(col, args: dict) -> str:
             note_ids=targets, search=search, replacement=replacement, regex=regex == "1",
             field_name=None if field.startswith("(") else field, match_case=case == "1",
         )
-        return f"Modificate {changed.count} note"
+        return (f"Modificate {changed.count} note" if italian() else f"Changed {changed.count} notes")
     if op == "filtered":
         deck = col.sched.get_or_create_filtered_deck(0)
         deck.name = value[0]
@@ -674,13 +686,13 @@ def operation(col, args: dict) -> str:
         term.search, term.limit = value[1], int(value[2])
         deck.config.reschedule = value[3] == "1"
         col.sched.add_or_update_filtered_deck(deck)
-        return f"Creato il mazzo filtrato {value[0]}"
+        return (f"Creato il mazzo filtrato {value[0]}" if italian() else f"Created the filtered deck {value[0]}")
     if op == "export":
         from anki.collection import ExportAnkiPackageOptions, NoteIdsLimit
 
         path = os.path.expanduser(value[0])
         if os.path.exists(path):
-            raise ValueError(f"esiste già: {path}")
+            raise ValueError(f"esiste già: {path}" if italian() else f"already exists: {path}")
         if path.endswith(".apkg"):
             options = ExportAnkiPackageOptions(
                 with_scheduling=value[1] == "1", with_deck_configs=False, with_media=True, legacy=True
@@ -691,37 +703,37 @@ def operation(col, args: dict) -> str:
                 out_path=path, limit=NoteIdsLimit(nids), with_html=True, with_tags=True,
                 with_deck=True, with_notetype=True, with_guid=True,
             )
-        return f"{notes}: esportate in {path}"
+        return (f"{notes}: esportate in {path}" if italian() else f"{notes}: exported to {path}")
     if op == "save_search":
         saved = dict(col.get_config("savedFilters", {}) or {})
         saved[value[0]] = value[1]
         col.set_config("savedFilters", saved)
-        return f"Ricerca salvata: {value[0]}"
+        return (f"Ricerca salvata: {value[0]}" if italian() else f"Search saved: {value[0]}")
     if op == "delete_search":
         saved = dict(col.get_config("savedFilters", {}) or {})
         saved.pop(value[0], None)
         col.set_config("savedFilters", saved)
-        return f"Ricerca tolta: {value[0]}"
+        return (f"Ricerca tolta: {value[0]}" if italian() else f"Search deleted: {value[0]}")
     if op == "rename_deck":
         col.decks.rename(int(value[0]), value[1].strip())
-        return f"Mazzo rinominato: {value[1]}"
+        return (f"Mazzo rinominato: {value[1]}" if italian() else f"Deck renamed: {value[1]}")
     if op == "rename_tag":
-        return f"Etichetta rinominata in {col.tags.rename(value[0], value[1].strip()).count} note"
+        return (f"Etichetta rinominata in {col.tags.rename(value[0], value[1].strip()).count} note" if italian() else f"Tag renamed in {col.tags.rename(value[0], value[1].strip()).count} notes")
     if op == "delete_tag":
-        return f"Etichetta tolta da {col.tags.remove(value[0]).count} note"
+        return (f"Etichetta tolta da {col.tags.remove(value[0]).count} note" if italian() else f"Tag removed from {col.tags.remove(value[0]).count} notes")
     if op == "undo":
         return run_action(col, "undo", {})["message"]
     if op == "redo":
-        return f"Ripristinato: {col.redo().operation}"
+        return (f"Ripristinato: {col.redo().operation}" if italian() else f"Redone: {col.redo().operation}")
     if op == "sticky":
         notetype = col.models.get(int(value[0]))
         field = notetype["flds"][int(value[1])]
         field["sticky"] = not field.get("sticky")
         col.models.update_dict(notetype)
-        return "Il campo resta dopo l'aggiunta" if field["sticky"] else "Il campo si svuota dopo l'aggiunta"
+        return ("Il campo resta dopo l'aggiunta" if italian() else "The field stays after adding") if field["sticky"] else ("Il campo si svuota dopo l'aggiunta" if italian() else "The field empties after adding")
     if op == "field":
         return change_field(col, value)
-    raise ValueError(f"comando sconosciuto: {op}")
+    raise ValueError(f"comando sconosciuto: {op}" if italian() else f"unknown command: {op}")
 
 
 GLOBAL_OPERATIONS = {
@@ -740,15 +752,15 @@ def change_field(col, value: list) -> str:
         col.models.add_field(notetype, col.models.new_field(name))
     elif what == "delete":
         if len(notetype["flds"]) < 2:
-            raise ValueError("deve restare almeno un campo")
+            raise ValueError("deve restare almeno un campo" if italian() else "at least one field must remain")
         col.models.remove_field(notetype, field)
     elif what in ("up", "down"):
         position = index + (1 if what == "down" else -1)
         if not 0 <= position < len(notetype["flds"]):
-            return "È già all'estremità"
+            return ("È già all'estremità" if italian() else "Already at the end")
         col.models.reposition_field(notetype, field, position)
     col.models.update_dict(notetype)
-    return "Campi aggiornati"
+    return ("Campi aggiornati" if italian() else "Fields updated")
 
 
 def duplicates(col, args: dict) -> list[dict]:
@@ -781,33 +793,35 @@ class Helper:
     """Runs the tools of the user's own FSRS Helper add-on (folder in ANKI_TUI_FSRS) without its
     windows: what they would ask comes from our forms, what they would say goes in `said`."""
 
-    TEXTS = {
-        "reschedule-result": "%{count} carte ripianificate",
-        "reschedule-done-in-seconds": "%{result}",
-        "reschedule": "Ripianifica",
-        "easy-days": "Giorni leggeri",
-        "easy-days-no-dates": "Nessuna data",
-        "postpone": "Rimanda",
-        "postpone-result-text": "%{count} carte rimandate",
-        "postpone-reach-max-ivl": " · %{reach_max_ivl_cnt} già all'intervallo massimo",
-        "postpone-retention-change": " · ritenzione prevista %{prev_retention} → %{new_retention}",
-        "advance": "Anticipa",
-        "advance-result-text": "%{count} carte anticipate",
-        "advance-retention-change": " · ritenzione prevista %{prev_retention} → %{new_retention}",
-        "flatten": "Limita i ripassi al giorno",
-        "flatten-result-text": "%{count} carte spostate",
-        "flatten-retention-change": " · ritenzione prevista %{prev_retention} → %{new_retention}",
-        "disperse-siblings": "Distanzia le carte sorelle",
-        "disperse-result": "%{result}",
-        "disperse-cards-in": "carte distanziate in",
-        "disperse-notes": "note",
-        "schedule-break-label": "Pausa",
-        "schedule-break-done": "%{count} carte spostate dopo la pausa",
-        "schedule-break-done-skipped": "%{count} carte spostate dopo la pausa (%{skipped} saltate)",
-        "schedule-break-no-cards": "Nessuna carta in scadenza durante la pausa",
-        "schedule-break-no-eligible": "Nessuna carta spostabile (%{skipped} saltate)",
-        "enable-fsrs-warning": "FSRS è spento",
-    }
+    @staticmethod
+    def texts() -> dict:
+        return {
+            "reschedule-result": ("%{count} carte ripianificate" if italian() else "%{count} cards rescheduled"),
+            "reschedule-done-in-seconds": "%{result}",
+            "reschedule": ("Ripianifica" if italian() else "Reschedule"),
+            "easy-days": ("Giorni leggeri" if italian() else "Easy days"),
+            "easy-days-no-dates": ("Nessuna data" if italian() else "No dates"),
+            "postpone": ("Rimanda" if italian() else "Postpone"),
+            "postpone-result-text": ("%{count} carte rimandate" if italian() else "%{count} cards postponed"),
+            "postpone-reach-max-ivl": (" · %{reach_max_ivl_cnt} già all'intervallo massimo" if italian() else " · %{reach_max_ivl_cnt} already at the maximum interval"),
+            "postpone-retention-change": (" · ritenzione prevista %{prev_retention} → %{new_retention}" if italian() else " · expected retention %{prev_retention} → %{new_retention}"),
+            "advance": ("Anticipa" if italian() else "Advance"),
+            "advance-result-text": ("%{count} carte anticipate" if italian() else "%{count} cards advanced"),
+            "advance-retention-change": (" · ritenzione prevista %{prev_retention} → %{new_retention}" if italian() else " · expected retention %{prev_retention} → %{new_retention}"),
+            "flatten": ("Limita i ripassi al giorno" if italian() else "Limit reviews per day"),
+            "flatten-result-text": ("%{count} carte spostate" if italian() else "%{count} cards moved"),
+            "flatten-retention-change": (" · ritenzione prevista %{prev_retention} → %{new_retention}" if italian() else " · expected retention %{prev_retention} → %{new_retention}"),
+            "disperse-siblings": ("Distanzia le carte sorelle" if italian() else "Spread sibling cards"),
+            "disperse-result": "%{result}",
+            "disperse-cards-in": ("carte distanziate in" if italian() else "cards spread in"),
+            "disperse-notes": ("note" if italian() else "notes"),
+            "schedule-break-label": ("Pausa" if italian() else "Break"),
+            "schedule-break-done": ("%{count} carte spostate dopo la pausa" if italian() else "%{count} cards moved after the break"),
+            "schedule-break-done-skipped": ("%{count} carte spostate dopo la pausa (%{skipped} saltate)" if italian() else "%{count} cards moved after the break (%{skipped} skipped)"),
+            "schedule-break-no-cards": ("Nessuna carta in scadenza durante la pausa" if italian() else "No cards due during the break"),
+            "schedule-break-no-eligible": ("Nessuna carta spostabile (%{skipped} saltate)" if italian() else "No cards can be moved (%{skipped} skipped)"),
+            "enable-fsrs-warning": ("FSRS è spento" if italian() else "FSRS is off"),
+        }
     loaded = None
 
     @classmethod
@@ -815,13 +829,18 @@ class Helper:
         if cls.loaded is None:
             cls.loaded = cls(col)
         cls.loaded.mw.col = col
+        cls.loaded.translate()
         cls.loaded.said, cls.loaded.answers = [], []
         return cls.loaded
+
+    def translate(self) -> None:
+        for key, text in self.texts().items():
+            self.i18n.add_translation(key, text, locale="it_IT")
 
     def __init__(self, col):
         folder = os.environ.get("ANKI_TUI_FSRS", "")
         if not folder or not Path(folder, "schedule", "reschedule.py").is_file():
-            raise ValueError("l'estensione FSRS Helper non è installata")
+            raise ValueError("l'estensione FSRS Helper non è installata" if italian() else "the FSRS Helper add-on is not installed")
         self.folder, self.said, self.answers = Path(folder), [], []
 
         class Anything:
@@ -902,9 +921,8 @@ class Helper:
             package.__path__ = [str(self.folder)]
             sys.modules["fsrs_helper"] = package
             load = lambda name: importlib.import_module(f"fsrs_helper.{name}")  # noqa: E731
-            texts = load("i18n")
-            for key, text in self.TEXTS.items():
-                texts.i18n.add_translation(key, text, locale="it_IT")
+            self.i18n = load("i18n").i18n
+            self.translate()
             for name in ("reschedule", "postpone", "advance", "flatten", "disperse_siblings", "schedule_break", "easy_days"):
                 setattr(self, name, load(f"schedule.{name}"))
             self.utils = load("utils")
@@ -934,14 +952,17 @@ class Helper:
         os.replace(fresh, path)
 
 
-WEEK = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]
-LOADS = {"Normale": 1.0, "Ridotto": 0.5, "Minimo": 0.0}
+
+def loads() -> dict:
+    names = ("Normale", "Ridotto", "Minimo") if italian() else ("Normal", "Reduced", "Minimum")
+    return dict(zip(names, (1.0, 0.5, 0.0)))
+
 
 
 def fsrs_info(col, _args: dict) -> dict:
     """What the FSRS forms show: easy days of every preset in use, saved dates, safe amounts."""
     used = {col.decks.config_dict_for_deck_id(d.id)["id"] for d in col.decks.all_names_and_ids()}
-    word = lambda load: min(LOADS, key=lambda name: abs(LOADS[name] - load))  # noqa: E731
+    word = lambda load: min(loads(), key=lambda name: abs(loads()[name] - load))  # noqa: E731
     helper = Helper.get(col)
     today = str(helper.utils.sched_current_date())
     config = helper.config()
@@ -978,12 +999,12 @@ def fsrs_tool(col, args: dict) -> str:
     tool, value = args["tool"], args.get("values", [])
     if tool == "week":
         preset = col.decks.get_config(int(value[0]))
-        wrong = [name for name in value[1:8] if name not in LOADS]
+        wrong = [name for name in value[1:8] if name not in loads()]
         if wrong:
-            raise ValueError(f"«{wrong[0]}»: scegli tra {', '.join(LOADS)}")
-        preset["easyDaysPercentages"] = [LOADS[name] for name in value[1:8]]
+            raise ValueError(f"«{wrong[0]}»: scegli tra {', '.join(loads())}" if italian() else f"“{wrong[0]}”: choose among {', '.join(loads())}")
+        preset["easyDaysPercentages"] = [loads()[name] for name in value[1:8]]
         col.decks.update_config(preset)
-        return f"Giorni leggeri salvati in {preset['name']}: valgono dai prossimi ripassi"
+        return (f"Giorni leggeri salvati in {preset['name']}: valgono dai prossimi ripassi" if italian() else f"Easy days saved in {preset['name']}: they count from the next reviews")
     helper = Helper.get(col)
 
     def deck(name: str):
@@ -991,12 +1012,12 @@ def fsrs_tool(col, args: dict) -> str:
             return None
         found = col.decks.id_for_name(name)
         if found is None:
-            raise ValueError(f"il mazzo non esiste: {name}")
+            raise ValueError(f"il mazzo non esiste: {name}" if italian() else f"no such deck: {name}")
         return found
 
     def number(text: str) -> int:
         if not text.strip().isdigit() or int(text) < 1:
-            raise ValueError("serve un numero maggiore di zero")
+            raise ValueError("serve un numero maggiore di zero" if italian() else "a number above zero is needed")
         return int(text)
 
     if tool == "easy":
@@ -1006,11 +1027,11 @@ def fsrs_tool(col, args: dict) -> str:
 
         days = sorted({date.fromisoformat(text) for text in value[0].replace(",", " ").split()})
         if days and days[0] < helper.utils.sched_current_date():
-            raise ValueError("le date devono essere da oggi in poi")
+            raise ValueError("le date devono essere da oggi in poi" if italian() else "dates must be today or later")
         config = helper.config()
         helper.write_config({**config, "easy_dates": [str(day) for day in days]})
         if not days:
-            return "Nessuna data leggera"
+            return ("Nessuna data leggera" if italian() else "No easy dates")
         window = types.SimpleNamespace(specific_dates=days)
         helper.easy_days.EasySpecificDateManagerWidget.apply_easy_day_for_specific_date(window)
     elif tool == "reschedule":
@@ -1031,8 +1052,8 @@ def fsrs_tool(col, args: dict) -> str:
         helper.answers = [number(value[0]), number(value[1])]
         helper.schedule_break.schedule_break(deck(value[2]))
     else:
-        raise ValueError(f"comando sconosciuto: {tool}")
-    return " · ".join(helper.said) or "Fatto"
+        raise ValueError(f"comando sconosciuto: {tool}" if italian() else f"unknown command: {tool}")
+    return " · ".join(helper.said) or ("Fatto" if italian() else "Done")
 
 
 WINDOW_ACTIONS = {

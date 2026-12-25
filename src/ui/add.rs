@@ -15,7 +15,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     match key.code {
         KeyCode::Esc => {
             app.screen = Screen::DeckBrowser;
-            app.status = "Cancelled add".into();
+            app.status = tr!("Aggiunta annullata", "Cancelled add").into();
         }
         KeyCode::Tab => {
             app.add_field = match app.add_field {
@@ -38,7 +38,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             if matches!(app.add_field, AddField::Front | AddField::Back) {
                 app.pending_external = PendingExternal::YaziPickImage;
             } else {
-                app.status = "Switch to Front/Back to insert an image".into();
+                app.status = tr!(
+                    "Le immagini vanno nel fronte o nel retro",
+                    "Switch to Front/Back to insert an image"
+                )
+                .into();
             }
         }
         KeyCode::Enter => {
@@ -81,12 +85,16 @@ fn save(app: &mut App) -> Result<()> {
     let front = app.add_front.value().trim();
     let back = app.add_back.value().trim();
     if front.is_empty() || back.is_empty() {
-        app.status = "Front and Back are required".into();
+        app.status = tr!(
+            "Servono sia il fronte sia il retro",
+            "Front and Back are required"
+        )
+        .into();
         return Ok(());
     }
     app.store
         .add_note(deck_id, front, back, app.add_tags.value())?;
-    app.status = "Note added".into();
+    app.status = tr!("Nota aggiunta", "Note added").into();
     app.add_front.reset();
     app.add_back.reset();
     // keep tags for rapid entry
@@ -110,29 +118,32 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     .areas::<4>(area);
 
     frame.render_widget(
-        Paragraph::new(format!("Deck: {deck_name}"))
-            .block(Block::default().borders(Borders::ALL).title(" Target ")),
+        Paragraph::new(trf!("Mazzo: {deck_name}", "Deck: {deck_name}")).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(tr!(" Destinazione ", " Target ")),
+        ),
         chunks[0],
     );
 
     draw_input_field(
         frame,
         chunks[1],
-        " Front ",
+        tr!(" Fronte ", " Front "),
         &app.add_front,
         app.add_field == AddField::Front,
     );
     draw_input_field(
         frame,
         chunks[2],
-        " Back ",
+        tr!(" Retro ", " Back "),
         &app.add_back,
         app.add_field == AddField::Back,
     );
     draw_input_field(
         frame,
         chunks[3],
-        " Tags ",
+        tr!(" Etichette ", " Tags "),
         &app.add_tags,
         app.add_field == AddField::Tags,
     );

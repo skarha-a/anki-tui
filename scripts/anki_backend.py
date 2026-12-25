@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import sys
 import threading
@@ -24,6 +25,23 @@ from anki.sync_pb2 import SyncAuth
 from anki.template import TemplateRenderContext
 
 PROGRESS_PREFIX = "ANKI_TUI_PROGRESS "
+
+
+LANGUAGE = os.environ.get("ANKI_TUI_LANGUAGE", "en")
+
+
+def italian() -> bool:
+    return LANGUAGE == "it"
+
+
+def set_language(code: str) -> None:
+    """Language of our texts, and of Anki's own in the collections opened from now on."""
+    import anki.lang
+
+    global LANGUAGE
+    LANGUAGE = code
+    anki.lang.set_lang("it_IT" if italian() else "en_US")
+
 
 
 def emit_progress(
@@ -613,10 +631,10 @@ def new_limit(col: Collection, step: int) -> str:
     (often 0) also applies; the total stays capped by the current deck."""
     deck = col.decks.current()
     if deck.get("dyn"):
-        return "Mazzo filtrato: nessun limite di nuove carte"
+        return ("Mazzo filtrato: nessun limite di nuove carte" if italian() else "Filtered deck: no limit on new cards")
     old = limit_today(col, deck)
     value = max(0, old + step)
-    undo = col.add_custom_undo_entry("limite nuove carte di oggi")
+    undo = col.add_custom_undo_entry("limite nuove carte di oggi" if italian() else "New card limit for today")
     for deck_id in col.decks.deck_and_child_ids(deck["id"]):
         item = col.decks.get(deck_id)
         if item.get("dyn"):
@@ -628,7 +646,7 @@ def new_limit(col: Collection, step: int) -> str:
             item["newLimitToday"] = {"limit": value, "today": col.sched.today}
             col.decks.update_dict(item)
     col.merge_undo_entries(undo)
-    return f"Nuove carte oggi: {value} · {deck['name'].split('::')[-1]}"
+    return (f"Nuove carte oggi: {value} · {deck['name'].split('::')[-1]}" if italian() else f"New cards today: {value} · {deck['name'].split('::')[-1]}")
 
 
 def plain_text(value: str) -> str:
@@ -755,7 +773,7 @@ def browse(col: Collection, query: str, limit: int) -> list[dict]:
 
 def due_label(col: Collection, card) -> str:
     if int(card.queue) == -1:
-        return "Suspended"
+        return ("Sospesa" if italian() else "Suspended")
     if int(card.type) == 0:
         return f"New #{int(card.due)}"
     if int(card.due) > 1_000_000_000:
@@ -820,7 +838,7 @@ def wait_for_media(col: Collection, report_progress: bool = False) -> dict:
                     )
                     if value
                 )
-                emit_progress("Syncing media", detail=detail)
+                emit_progress(("Sincronizzazione di immagini e audio" if italian() else "Syncing media"), detail=detail)
         if not status.active:
             break
         time.sleep(0.1)
@@ -846,16 +864,16 @@ def media_progress_detail(media: dict) -> str:
 
 
 def media_sync_with_collection(col: Collection, auth: SyncAuth) -> dict:
-    emit_progress("Starting media sync")
+    emit_progress("Inizio di immagini e audio" if italian() else "Starting media sync")
     col.sync_media(auth)
     media = wait_for_media(col, report_progress=True)
-    emit_progress("Syncing media", detail=media_progress_detail(media) or "Complete")
+    emit_progress(("Sincronizzazione di immagini e audio" if italian() else "Syncing media"), detail=media_progress_detail(media) or ("Completata" if italian() else "Complete"))
     return media
 
 
 def normal_sync_with_collection(col: Collection, args: dict) -> dict:
     auth = sync_auth(args)
-    emit_progress("Syncing collection")
+    emit_progress("Sincronizzazione della collezione" if italian() else "Syncing collection")
     stop_progress = threading.Event()
 
     def report_normal_sync_progress() -> None:
@@ -866,7 +884,7 @@ def normal_sync_with_collection(col: Collection, args: dict) -> dict:
         if not progress.HasField("normal_sync"):
             return
         normal = progress.normal_sync
-        stage = clean_progress_text(normal.stage) or "Syncing collection"
+        stage = clean_progress_text(normal.stage) or ("Sincronizzazione della collezione" if italian() else "Syncing collection")
         detail = " · ".join(
             text
             for text in (
@@ -1031,10 +1049,10 @@ def run_action(col: Collection, action: str, args: dict):
         return study_queue(col, int(args["deck_id"]), int(args.get("limit", 50)))
     if action == "undo":
         try:
-            return {"message": f"Annullato: {col.undo().operation}"}
+            return {"message": (f"Annullato: {col.undo().operation}" if italian() else f"Undone: {col.undo().operation}")}
         except Exception as error:
             if type(error).__name__ == "UndoEmpty":
-                return {"message": "Niente da annullare"}
+                return {"message": ("Niente da annullare" if italian() else "Nothing to undo")}
             raise
     if action == "new_limit":
         return {"message": new_limit(col, int(args["step"]))}
@@ -1069,14 +1087,14 @@ def full_sync_with_collection(col: Collection, action: str, args: dict) -> dict:
 
     # The initial sync negotiates the account's shard and media USN. A direct
     # full sync against the generic endpoint does not follow this redirect.
-    emit_progress("Negotiating with AnkiWeb")
+    emit_progress("Contatto con AnkiWeb" if italian() else "Negotiating with AnkiWeb")
     output = col.sync_collection(auth, True)
     new_endpoint = output.new_endpoint
     if new_endpoint:
         auth.endpoint = new_endpoint
 
     transfer_stage = (
-        "Uploading collection" if action == "full_upload" else "Downloading collection"
+        ("Caricamento della collezione" if italian() else "Uploading collection") if action == "full_upload" else ("Scaricamento della collezione" if italian() else "Downloading collection")
     )
     emit_progress(transfer_stage)
     stop_progress = threading.Event()
@@ -1122,9 +1140,9 @@ def full_sync_with_collection(col: Collection, action: str, args: dict) -> dict:
 
     # Access after reopen validates that the result is an Anki collection. The
     # full sync starts media syncing with the negotiated server media USN.
-    emit_progress("Validating collection")
+    emit_progress("Controllo della collezione" if italian() else "Validating collection")
     cards = int(col.card_count())
-    emit_progress("Syncing media")
+    emit_progress("Sincronizzazione di immagini e audio" if italian() else "Syncing media")
     media = wait_for_media(col, report_progress=True)
     return {"cards": cards, "media": media, "new_endpoint": new_endpoint}
 
@@ -1139,6 +1157,7 @@ def full_sync(path: str, action: str, args: dict):
 
 
 def main() -> None:
+    set_language(LANGUAGE)
     if len(sys.argv) > 3 and sys.argv[1] == "serve":
         serve(sys.argv[2], sys.argv[3])
         return

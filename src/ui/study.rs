@@ -284,7 +284,7 @@ fn rate(app: &mut App, rating: Rating) -> Result<()> {
     if app.study_queue.is_empty() {
         app.media.play_answer_sound("finish.deck");
         leave(app, Screen::Overview)?;
-        app.status = format!("{} carte ripassate", app.study_done);
+        app.status = trf!("{} carte ripassate", "{} cards reviewed", app.study_done);
     } else {
         new_card(app);
     }
@@ -465,14 +465,14 @@ pub fn draw_card_preview(
 
     let kind = if side.has_sound() {
         if answer_shown {
-            format!("Answer  {NF_PLAY}")
+            trf!("Risposta  {NF_PLAY}", "Answer  {NF_PLAY}")
         } else {
-            format!("Question  {NF_PLAY}")
+            trf!("Domanda  {NF_PLAY}", "Question  {NF_PLAY}")
         }
     } else if answer_shown {
-        "Answer".into()
+        tr!("Risposta", "Answer").into()
     } else {
-        "Question".into()
+        tr!("Domanda", "Question").into()
     };
     let title = match title_prefix {
         Some(p) => format!(" {p} · {kind} "),
@@ -803,7 +803,8 @@ pub(super) fn parse_card_color(value: &str) -> Option<Color> {
 
 fn draw_image_placeholder(frame: &mut Frame, area: Rect, source: &str) {
     frame.render_widget(
-        Paragraph::new(format!("[image: {source}]")).alignment(Alignment::Center),
+        Paragraph::new(trf!("[immagine: {source}]", "[image: {source}]"))
+            .alignment(Alignment::Center),
         area,
     );
 }
