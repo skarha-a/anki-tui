@@ -53,7 +53,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.edit_focus - 1
             };
         }
-        KeyCode::Char('D') => app.modal = Modal::ConfirmDeleteCard,
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.modal = Modal::ConfirmDeleteCard
+        }
         KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => save(app)?,
         KeyCode::Char('o')
             if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -176,7 +178,7 @@ fn return_from_edit(app: &mut App, saved: bool) -> Result<()> {
         Screen::Study => {
             if saved && app.store.uses_official_backend() {
                 if let Some(deck_id) = app.current_deck_id() {
-                    app.study_queue = app.store.next_study_queue(deck_id, 50)?;
+                    app.study_queue = app.store.next_study_queue(deck_id, super::study::QUEUE)?;
                     app.study_index = 0;
                     app.study_started_at = Instant::now();
                 }
@@ -201,7 +203,7 @@ pub fn after_delete_from_study(app: &mut App) -> Result<()> {
     app.edit_return = Screen::Browse;
     if app.store.uses_official_backend() {
         if let Some(deck_id) = app.current_deck_id() {
-            app.study_queue = app.store.next_study_queue(deck_id, 50)?;
+            app.study_queue = app.store.next_study_queue(deck_id, super::study::QUEUE)?;
             app.study_index = 0;
         }
     } else if let Some(card_id) = app.edit_card_id {
@@ -217,7 +219,7 @@ pub fn after_delete_from_study(app: &mut App) -> Result<()> {
 
     if app.study_queue.is_empty() {
         if let Some(deck_id) = app.current_deck_id() {
-            app.study_queue = app.store.next_study_queue(deck_id, 50)?;
+            app.study_queue = app.store.next_study_queue(deck_id, super::study::QUEUE)?;
             app.study_index = 0;
         }
     }

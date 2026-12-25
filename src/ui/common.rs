@@ -10,7 +10,12 @@ use tui_input::{Input, InputRequest};
 use unicode_width::UnicodeWidthChar;
 
 pub fn input_from_key(input: &mut Input, key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let req = match key.code {
+        KeyCode::Char('u') if ctrl => Some(InputRequest::DeleteLine),
+        KeyCode::Char('w') | KeyCode::Backspace if ctrl => Some(InputRequest::DeletePrevWord),
+        KeyCode::Left if ctrl => Some(InputRequest::GoToPrevWord),
+        KeyCode::Right if ctrl => Some(InputRequest::GoToNextWord),
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             Some(InputRequest::InsertChar(c))
         }
@@ -20,9 +25,6 @@ pub fn input_from_key(input: &mut Input, key: KeyEvent) -> bool {
         KeyCode::Right => Some(InputRequest::GoToNextChar),
         KeyCode::Home => Some(InputRequest::GoToStart),
         KeyCode::End => Some(InputRequest::GoToEnd),
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(InputRequest::DeleteFromStart)
-        }
         _ => None,
     };
     if let Some(req) = req {
@@ -199,6 +201,17 @@ fn slice_by_display_cols(s: &str, start_col: usize, max_cols: usize) -> String {
     out
 }
 
+/// Rectangle of at most `width` x `height` in the middle of `area`.
+pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let (width, height) = (width.min(area.width), height.min(area.height));
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
 pub fn truncate(s: &str, max: usize) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
@@ -213,59 +226,40 @@ pub fn truncate(s: &str, max: usize) -> String {
 
 pub fn help_text() -> String {
     [
-        "Global",
-        "  ?             help",
-        "  Ctrl-C        quit",
+        "Mazzi",
+        "  ↑/↓           scegli il mazzo",
+        "  Invio         apri, poi studia",
+        "  ←/→           chiudi / apri i sottomazzi",
+        "  a             aggiungi una nota (finestra)",
+        "  b             cerca tra le carte (finestra)",
+        "  s             statistiche",
+        "  y             sincronizza",
+        "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1, solo questo mazzo",
+        "  o             limiti giornalieri permanenti (preset)",
+        "  n / r / Canc  nuovo / rinomina / elimina mazzo",
+        "  Ctrl+z        annulla",
+        "  q             esci",
         "",
-        "Decks",
-        "  ↑/↓ j/k       select deck",
-        "  Enter / Space  study selected deck",
-        "  a             add note",
-        "  b             browse cards",
-        "  s             statistics",
-        "  y             AnkiWeb sync",
-        "  o             deck options",
-        "  n             new deck",
-        "  r             rename deck",
-        "  d             delete deck",
-        "  f             reset/forget deck (→ New)",
-        "  q             quit",
+        "Studio",
+        "  → / ←         scopri il prossimo cloze / ricopri",
+        "  Invio, Spazio risposta, poi Good",
+        "  1 2 3 4       Again / Hard / Good / Easy",
+        "  ↑ / ↓         scorri le carte lunghe",
+        "  Ctrl+z, u     annulla",
+        "  e             modifica la nota (finestra)",
+        "  b             mostra la carta nel browser (finestra)",
+        "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1",
+        "  m             riascolta l'audio",
+        "  d, Esc        torna ai mazzi",
         "",
-        "Study",
-        "  Space         show answer",
-        "  1/2/3/4       Again / Hard / Good / Easy",
-        "  e             edit current card",
-        "  f             reset/forget current card (→ New)",
-        "  m             replay audio (mpv) · 󰐊 when card has sound",
-        "  Esc           back to decks",
+        "Finestre (si affiancano da sole)",
+        "  Modifica      si salva da sola; Esc salva e chiude",
+        "                Alt+C cloze · Alt+S stesso numero · F3 allega",
+        "                Ctrl+B I U · F7 F8 colori · Alt+H HTML · Alt+P anteprima",
+        "  Aggiungi      Ctrl+S o Ctrl+Invio aggiunge la nota",
+        "  Cerca         F10 menu · F1 tutti i tasti",
         "",
-        "Add / Edit",
-        "  Tab           next field",
-        "  Enter         newline (edit)",
-        "  Ctrl+o/Alt+o  insert image via yazi (Front/Back)",
-        "  Ctrl+s        save note (edit)",
-        "  Enter         save (add)",
-        "  Esc           cancel",
-        "",
-        "Browse",
-        "  /             focus search",
-        "  Enter         edit selected",
-        "  s             suspend / unsuspend",
-        "  f             reset/forget card (→ New)",
-        "  Esc           back",
-        "",
-        "Edit",
-        "  Shift+D       delete card",
-        "  Ctrl+s        save",
-        "",
-        "AnkiWeb Sync",
-        "  F1            login, then sync",
-        "  F5            incremental sync + media",
-        "  F6            media only",
-        "  F2            full download (replace local)",
-        "  F3            full upload (replace AnkiWeb)",
-        "  F4            logout",
-        "  automatic     sync at startup and exit",
+        "Ctrl+C          esci da qualunque schermata",
     ]
     .join("\n")
 }

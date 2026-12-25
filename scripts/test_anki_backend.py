@@ -235,5 +235,41 @@ class PreviewCardTests(unittest.TestCase):
         self.assertNotIn("draft-tag", saved.string_tags())
 
 
+class NewLimitTest(unittest.TestCase):
+    def test_today_only_and_through_subdecks(self):
+        import tempfile
+
+        from anki.collection import Collection
+
+        with tempfile.TemporaryDirectory() as folder:
+            col = Collection(f"{folder}/c.anki2")
+            try:
+                parent = col.decks.id("P")
+                child = col.decks.id("P::C")
+                config = col.decks.config_dict_for_deck_id(parent)
+                config["new"]["perDay"] = 0
+                col.decks.update_config(config)
+                for i in range(5):
+                    note = col.new_note(col.models.by_name("Basic"))
+                    note.fields[0] = str(i)
+                    col.add_note(note, child)
+                col.decks.select(parent)
+
+                def new():
+                    return col.decks.find_deck_in_tree(col.sched.deck_due_tree(), parent).new_count
+
+                self.assertEqual(new(), 0)
+                anki_backend.new_limit(col, 1)
+                anki_backend.new_limit(col, 1)
+                self.assertEqual(new(), 2)
+                anki_backend.new_limit(col, -1)
+                self.assertEqual(new(), 1)
+                col.undo()
+                self.assertEqual(new(), 2)
+                self.assertEqual(col.decks.config_dict_for_deck_id(parent)["new"]["perDay"], 0)
+            finally:
+                col.close()
+
+
 if __name__ == "__main__":
     unittest.main()

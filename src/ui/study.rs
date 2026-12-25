@@ -1,7 +1,7 @@
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
-    layout::{Alignment, Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
@@ -12,20 +12,64 @@ use std::time::Instant;
 
 use super::{App, Screen};
 use crate::media_view::{parse_card_text, NF_PLAY};
-use crate::scheduler::{rating_key, rating_label};
+
+/// Ignore a second press this soon after flipping (key repeat, joystick bounce).
+const FLIP_GUARD_MS: u128 = 250;
+
+pub fn handle_mouse(app: &mut App, event: MouseEvent, screen: Rect) {
+    let click = matches!(event.kind, MouseEventKind::Down(MouseButton::Left));
+    match event.kind {
+        MouseEventKind::ScrollUp => app.face.scroll = app.face.scroll.saturating_sub(3),
+        MouseEventKind::ScrollDown => {
+            app.face.scroll = (app.face.scroll + 3).min(app.face.overflow);
+        }
+        MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
+            let mouse = Position::new(event.column, event.row);
+            app.repaint |= app.media.hover(mouse, click, screen);
+        }
+        _ => {}
+    }
+}
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
-    match key.code {
-        KeyCode::Esc => {
-            app.media.reset();
-            app.screen = Screen::DeckBrowser;
-            app.refresh_decks()?;
-            app.status = "Back to decks".into();
+    app.repaint |= app.media.end_zoom();
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('z') => undo(app)?,
+            KeyCode::Up => change_limit(app, 1)?,
+            KeyCode::Down => change_limit(app, -1)?,
+            _ => {}
         }
-        KeyCode::Char(' ') | KeyCode::Enter if !app.answer_shown => {
-            app.answer_shown = true;
+        return Ok(());
+    }
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        return Ok(());
+    }
+    // Caps Lock must not disable the keys.
+    let code = match key.code {
+        KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+        code => code,
+    };
+    match code {
+        KeyCode::Esc | KeyCode::Char('d') => leave(app, Screen::DeckBrowser)?,
+        KeyCode::Right if !app.answer_shown => reveal_next(app),
+        KeyCode::Left if !app.answer_shown => {
+            app.face.revealed = app.face.revealed.saturating_sub(1);
         }
-        KeyCode::Char('m') => {
+        KeyCode::Up => app.face.scroll = app.face.scroll.saturating_sub(3),
+        KeyCode::Down => app.face.scroll = (app.face.scroll + 3).min(app.face.overflow),
+        KeyCode::Char(' ') | KeyCode::Enter if !app.answer_shown => flip(app),
+        KeyCode::Char(' ') | KeyCode::Enter => rate(app, Rating::Good)?,
+        KeyCode::Char('1') => rate(app, Rating::Again)?,
+        KeyCode::Char('2') => rate(app, Rating::Hard)?,
+        KeyCode::Char('3') => rate(app, Rating::Good)?,
+        KeyCode::Char('4') => rate(app, Rating::Easy)?,
+        KeyCode::Char('u') => undo(app)?,
+        KeyCode::Char('y') => {
+            leave(app, Screen::DeckBrowser)?;
+            super::sync::sync_now(app);
+        }
+        KeyCode::Char('m') | KeyCode::Char('r') | KeyCode::F(5) => {
             if let Some(card) = app.study_queue.get(app.study_index) {
                 match app.media.replay_sounds(
                     &card.front,
@@ -39,46 +83,163 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
         KeyCode::Char('e') => {
-            super::edit::open_from_study(app)?;
-        }
-        KeyCode::Char('f') => {
-            // Anki study: Reset card → New, then skip to next
-            if let Some(card) = app.study_queue.get(app.study_index).cloned() {
-                app.store.forget_card(card.card.id)?;
-                if app.store.uses_official_backend() {
-                    refill_official_queue(app)?;
-                } else {
-                    app.study_queue.remove(app.study_index);
-                }
-                app.answer_shown = false;
-                app.media.stop_audio();
-                let _ = app.refresh_decks();
-                if app.study_index >= app.study_queue.len() {
-                    app.study_index = app.study_queue.len().saturating_sub(1);
-                }
-                if app.study_queue.is_empty() {
-                    app.media.reset();
-                    app.screen = Screen::DeckBrowser;
-                    app.refresh_decks()?;
-                    app.status = "Card reset to New · queue empty".into();
-                } else {
-                    app.status = "Card reset to New (Anki Forget)".into();
-                }
+            let Some(card) = app.study_queue.get(app.study_index) else {
+                return Ok(());
+            };
+            if app.store.uses_official_backend() {
+                super::window::open(super::window::Target::Edit(card.card.note_id))?;
+            } else {
+                super::edit::open_from_study(app)?;
             }
         }
-        KeyCode::Char('1') if app.answer_shown => rate(app, Rating::Again)?,
-        KeyCode::Char('2') if app.answer_shown => rate(app, Rating::Hard)?,
-        KeyCode::Char('3') if app.answer_shown => rate(app, Rating::Good)?,
-        KeyCode::Char('4') if app.answer_shown => rate(app, Rating::Easy)?,
+        KeyCode::Char('b') => {
+            let card = app.study_queue.get(app.study_index).map(|c| c.card.id);
+            open_browser(app, card)?;
+        }
         _ => {}
     }
     Ok(())
 }
 
+/// The browser in its own window, on this card if there is one.
+pub fn open_browser(app: &mut App, card: Option<i64>) -> Result<()> {
+    if app.store.uses_official_backend() {
+        super::window::open(super::window::Target::Browser(card.unwrap_or(0)))
+    } else {
+        super::browse::open(app, card)
+    }
+}
+
+fn flip(app: &mut App) {
+    app.answer_shown = true;
+    app.face.scroll = 0;
+    app.flipped_at = Instant::now();
+}
+
+/// Same rule as the card template: opening the last cloze also flips the card,
+/// unless the card scrolls; then one more press flips it.
+fn reveal_next(app: &mut App) {
+    let clozes = app
+        .study_queue
+        .get(app.study_index)
+        .and_then(|card| card.face.as_ref())
+        .map_or(0, |face| face.clozes);
+    if app.face.revealed < clozes {
+        app.face.revealed += 1;
+        if app.face.revealed < clozes || app.face.overflow > 0 {
+            return;
+        }
+    }
+    flip(app);
+}
+
+/// Ask for the queue again after an edit or a visit to the browser. The same card stays
+/// as it was, open or covered.
+pub fn refresh_card(app: &mut App) -> Result<()> {
+    let shown = app.study_queue.get(app.study_index).map(|c| c.card.id);
+    refill_official_queue(app)?;
+    app.repaint = true;
+    app.media.reset();
+    if app.study_queue.is_empty() {
+        leave(app, Screen::Overview)
+    } else {
+        app.screen = Screen::Study;
+        if app.study_queue.first().map(|c| c.card.id) != shown {
+            new_card(app);
+        }
+        Ok(())
+    }
+}
+
+/// Another window changed something: redraw only if this card is different now.
+pub fn follow_changes(app: &mut App) -> Result<()> {
+    let look = |app: &App| {
+        app.study_queue
+            .get(app.study_index)
+            .map(|c| (c.card.id, c.front.clone(), c.back.clone(), c.tags.clone()))
+    };
+    let before = look(app);
+    let old = app.study_queue.clone();
+    let index = app.study_index;
+    refill_official_queue(app)?;
+    if look(app) != before {
+        app.study_queue = old;
+        app.study_index = index;
+        refresh_card(app)?;
+    }
+    Ok(())
+}
+
+/// A new card is on screen: everything covered.
+pub fn new_card(app: &mut App) {
+    app.answer_shown = false;
+    app.face = app.face.next();
+    app.study_started_at = Instant::now();
+}
+
+fn leave(app: &mut App, screen: Screen) -> Result<()> {
+    app.media.reset();
+    app.screen = screen;
+    app.status.clear();
+    app.refresh_decks()
+}
+
+/// Reload the queue; with nothing left, go to the deck page like Anki does.
+fn reload(app: &mut App) -> Result<()> {
+    refill_official_queue(app)?;
+    if app.study_queue.is_empty() {
+        leave(app, Screen::Overview)
+    } else {
+        new_card(app);
+        Ok(())
+    }
+}
+
+pub fn undo(app: &mut App) -> Result<()> {
+    if !app.store.uses_official_backend() {
+        return Ok(());
+    }
+    let message = crate::anki_backend::undo()?;
+    app.refresh_decks()?;
+    if app.screen == Screen::Study || (app.screen == Screen::Overview && app.study_done > 0) {
+        app.screen = Screen::Study;
+        app.last_rating = None;
+        reload(app)?;
+    } else if app.screen == Screen::Browse {
+        super::browse::reload(app)?;
+    }
+    app.status = message;
+    Ok(())
+}
+
+pub fn change_limit(app: &mut App, step: i64) -> Result<()> {
+    if !app.store.uses_official_backend() {
+        return Ok(());
+    }
+    let message = crate::anki_backend::new_limit(step)?;
+    app.refresh_decks()?;
+    if app.screen == Screen::Study {
+        let shown = app.study_queue.get(app.study_index).map(|c| c.card.id);
+        refill_official_queue(app)?;
+        if app.study_queue.is_empty() {
+            leave(app, Screen::Overview)?;
+        } else if app.study_queue.first().map(|c| c.card.id) != shown {
+            new_card(app);
+        }
+    }
+    app.status = message;
+    Ok(())
+}
+
 fn rate(app: &mut App, rating: Rating) -> Result<()> {
+    if !app.answer_shown || app.flipped_at.elapsed().as_millis() < FLIP_GUARD_MS {
+        return Ok(());
+    }
     let Some(current) = app.study_queue.get(app.study_index).cloned() else {
         return Ok(());
     };
+    app.status.clear();
+    app.media.stop_audio();
     if app.store.uses_official_backend() {
         let Some(deck_id) = app.current_deck_id() else {
             return Ok(());
@@ -89,47 +250,53 @@ fn rate(app: &mut App, rating: Rating) -> Result<()> {
             app.study_started_at.elapsed().as_millis(),
             &current.scheduling_states_hex,
             deck_id,
-            50,
+            QUEUE,
         )?;
         app.study_index = 0;
     } else {
         let (updated, _) = app.scheduler.review(&current.card, rating);
         app.store.update_card_schedule(&updated, rating as i32)?;
         app.study_index += 1;
+        if app.study_index >= app.study_queue.len() {
+            refill_official_queue(app)?;
+        }
     }
     app.study_done += 1;
-    app.answer_shown = false;
-    app.media.stop_audio();
-    let _ = app.refresh_decks();
-
-    app.study_started_at = Instant::now();
-
-    if app.study_index >= app.study_queue.len() {
-        if let Some(deck_id) = app.current_deck_id() {
-            app.study_queue = app.store.next_study_queue(deck_id, 50)?;
-            app.study_index = 0;
+    app.last_rating = Some(rating);
+    let mut sound = match rating {
+        Rating::Again => "again",
+        Rating::Hard => "hard",
+        Rating::Good => "good",
+        Rating::Easy => "easy",
+    };
+    if app.store.uses_official_backend() {
+        // As the desktop add-on: promoted to review, or suspended as a leech.
+        match (
+            current.queue_kind,
+            crate::anki_backend::card_queue(current.card.id)?,
+        ) {
+            (0 | 1, 2) => sound = "graduate",
+            (_, -1) => sound = "suspended",
+            _ => {}
         }
-        if app.study_queue.is_empty() {
-            app.media.reset();
-            app.screen = Screen::DeckBrowser;
-            app.refresh_decks()?;
-            app.status = format!("Session done — reviewed {} cards", app.study_done);
-        } else {
-            app.status = format!("Continuing… {} remaining", app.study_queue.len());
-        }
+    }
+    app.media.play_answer_sound(sound);
+    if app.study_queue.is_empty() {
+        app.media.play_answer_sound("finish.deck");
+        leave(app, Screen::Overview)?;
+        app.status = format!("{} carte ripassate", app.study_done);
     } else {
-        app.status = format!(
-            "Rated {} · {} left in queue",
-            rating_label(rating),
-            app.study_queue.len().saturating_sub(app.study_index)
-        );
+        new_card(app);
     }
     Ok(())
 }
 
-fn refill_official_queue(app: &mut App) -> Result<()> {
+/// The scheduler is asked again after every answer, so one card is enough.
+pub const QUEUE: usize = 1;
+
+pub fn refill_official_queue(app: &mut App) -> Result<()> {
     if let Some(deck_id) = app.current_deck_id() {
-        app.study_queue = app.store.next_study_queue(deck_id, 50)?;
+        app.study_queue = app.store.next_study_queue(deck_id, QUEUE)?;
     } else {
         app.study_queue.clear();
     }
@@ -137,99 +304,123 @@ fn refill_official_queue(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Main study pane splits — keep in sync with study layout.
-pub fn layout_areas(main: Rect) -> (Rect, Rect, Rect) {
-    let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(6),
-        Constraint::Length(5),
-    ])
-    .areas::<3>(main);
-    (chunks[0], chunks[1], chunks[2])
-}
-
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
+    use super::face;
     let Some(card) = app.study_queue.get(app.study_index).cloned() else {
-        frame.render_widget(
-            Paragraph::new("No cards to study.")
-                .alignment(Alignment::Center)
-                .block(Block::default().borders(Borders::ALL)),
-            area,
-        );
         return;
     };
-
-    let _ = app.media.prepare_card(
-        card.card.id,
-        app.answer_shown,
-        card.answer_includes_question,
-        &card.front,
-        &card.back,
+    // Fallback (standalone collection): show the plain fields.
+    app.media.begin_frame();
+    let content = card.face.clone().unwrap_or_else(|| plain_face(&card));
+    app.media.prepare_face(
+        (card.card.id, app.answer_shown),
+        &face::sources(&content),
+        if app.answer_shown {
+            &card.back
+        } else {
+            &card.front
+        },
     );
-    if let Some(msg) = app.media.last_image_status.clone() {
-        if app.status != msg {
-            app.status = msg;
-        }
-    }
-
-    let (meta_area, face_area, action_area) = layout_areas(area);
-
-    draw_meta(frame, meta_area, app, &card);
-    draw_card_face(frame, face_area, app, &card);
-    draw_actions(frame, action_area, app, &card);
-}
-
-fn draw_meta(frame: &mut Frame, area: Rect, app: &App, card: &crate::models::StudyCard) {
-    let remaining = app.study_queue.len().saturating_sub(app.study_index);
-    let due = app
-        .decks
-        .get(app.selected_deck)
-        .map(|d| {
-            format!(
-                "{} due ({}n/{}l/{}r)",
-                d.due_total(),
-                d.new,
-                d.learning,
-                d.review
-            )
-        })
-        .unwrap_or_default();
-
-    let line = Line::from(vec![
-        Span::styled(
-            &card.deck_name,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("  ·  {}  ·  ", card.card.state.as_str()),
-            Style::default().fg(Color::DarkGray),
-        ),
-        Span::raw(due),
-        Span::styled(
-            format!("  ·  {} done / {} left", app.study_done, remaining),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]);
-    frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), area);
-}
-
-fn draw_card_face(frame: &mut Frame, area: Rect, app: &mut App, card: &crate::models::StudyCard) {
-    draw_card_preview(
+    face::draw(
         frame,
         area,
-        CardPreview {
-            front: &card.front,
-            back: &card.back,
-            front_document: card.front_document.as_ref(),
-            back_document: card.back_document.as_ref(),
-            answer_shown: app.answer_shown,
-            answer_includes_question: card.answer_includes_question,
-            title_prefix: None,
-        },
-        Some(&mut app.media),
+        &content,
+        app.answer_shown,
+        &mut app.face,
+        &mut app.media,
     );
+    draw_bar(frame, area, app, &card);
+    app.media.draw_zoom(frame);
+}
+
+fn plain_face(card: &crate::models::StudyCard) -> crate::models::CardFace {
+    use crate::media_view::{parse_flow, FlowItem};
+    use crate::models::{CardFace, FaceBlock, FaceRun};
+    let blocks = |raw: &str| -> Vec<FaceBlock> {
+        parse_flow(raw)
+            .into_iter()
+            .flat_map(|item| match item {
+                FlowItem::Image(source) => vec![FaceBlock::Image { source, cloze: -1 }],
+                FlowItem::Text(text) => text
+                    .lines()
+                    .map(|line| FaceBlock::Text {
+                        runs: vec![FaceRun {
+                            text: line.into(),
+                            cloze: -1,
+                            ..FaceRun::default()
+                        }],
+                    })
+                    .collect(),
+            })
+            .collect()
+    };
+    CardFace {
+        front: blocks(&card.front),
+        extra: blocks(&card.back),
+        ..CardFace::default()
+    }
+}
+
+const RATINGS: [(Rating, &str, Color); 4] = [
+    (Rating::Again, "Again", Color::Rgb(0xd6, 0x60, 0x6e)),
+    (Rating::Hard, "Hard", Color::Rgb(0xc3, 0xb1, 0x92)),
+    (Rating::Good, "Good", Color::Rgb(0x96, 0xb0, 0x8a)),
+    (Rating::Easy, "Easy", Color::Rgb(0xd2, 0x74, 0x8b)),
+];
+
+/// Bottom line: deck counts on the question, the four grades on the answer.
+/// Right under the question, so it moves with the card.
+fn draw_bar(frame: &mut Frame, area: Rect, app: &App, card: &crate::models::StudyCard) {
+    use super::face::{fg, FAINT, ITALIC};
+    let mut spans = Vec::new();
+    if app.answer_shown {
+        for (i, (rating, name, color)) in RATINGS.iter().enumerate() {
+            let interval = card
+                .answer_intervals
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| app.scheduler.preview_intervals(&card.card)[i].1.clone());
+            if i > 0 {
+                spans.push(Span::raw("    "));
+            }
+            let mut style = fg(*color);
+            if *rating == Rating::Good {
+                style = style.add_modifier(Modifier::BOLD); // Enter
+            }
+            spans.push(Span::styled(format!("{name} "), style));
+            spans.push(Span::styled(interval, fg(ITALIC)));
+        }
+    } else {
+        // Echo of the grade just given: the counts take its colour.
+        let echo = app
+            .last_rating
+            .filter(|_| app.study_started_at.elapsed().as_millis() < 700)
+            .and_then(|rating| RATINGS.iter().find(|r| r.0 == rating))
+            .map(|r| r.2);
+        for (i, count) in card.counts.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" + ", fg(FAINT)));
+            }
+            let mut style = fg(echo.unwrap_or(FAINT));
+            if i == card.queue_kind {
+                style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            spans.push(Span::styled(count.to_string(), style));
+        }
+    }
+    if app.face.overflow > 0 {
+        spans.push(Span::styled("   ↑↓", fg(FAINT)));
+    }
+    let place = app.face.bar;
+    let row =
+        |y: u16| Rect::new(place.x, y, area.right().saturating_sub(place.x), 1).intersection(area);
+    frame.render_widget(Line::from(spans), row(place.y));
+    if !app.status.is_empty() {
+        frame.render_widget(
+            Line::styled(app.status.clone(), fg(ITALIC)),
+            row(place.y + 1),
+        );
+    }
 }
 
 pub struct CardPreview<'a> {
@@ -567,7 +758,7 @@ fn parse_alignment(value: &str) -> Alignment {
     }
 }
 
-fn parse_card_color(value: &str) -> Option<Color> {
+pub(super) fn parse_card_color(value: &str) -> Option<Color> {
     let value = value.trim().to_ascii_lowercase();
     if value.is_empty() || matches!(value.as_str(), "transparent" | "none" | "inherit") {
         return None;
@@ -673,142 +864,6 @@ fn spans_with_play_icon(text: &str, style: Style) -> Vec<Span<'static>> {
         spans.push(Span::styled(rest.to_string(), style));
     }
     spans
-}
-
-fn side_has_audio(card: &crate::models::StudyCard, answer_shown: bool) -> bool {
-    let text = if answer_shown && !card.answer_includes_question {
-        format!("{}\n{}", card.front, card.back)
-    } else if answer_shown {
-        card.back.clone()
-    } else {
-        card.front.clone()
-    };
-    parse_card_text(&text).has_sound()
-}
-
-fn play_hint_line(has_audio: bool) -> Line<'static> {
-    if has_audio {
-        Line::from(vec![
-            Span::styled(
-                format!("{NF_PLAY}  "),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "[m]",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" Play audio"),
-            Span::styled(
-                "  ·  e edit  ·  Esc decks",
-                Style::default().fg(Color::DarkGray),
-            ),
-        ])
-        .alignment(Alignment::Center)
-    } else {
-        Line::from(Span::styled(
-            "e edit  ·  Esc decks",
-            Style::default().fg(Color::DarkGray),
-        ))
-        .alignment(Alignment::Center)
-    }
-}
-
-fn draw_actions(frame: &mut Frame, area: Rect, app: &App, card: &crate::models::StudyCard) {
-    let has_audio = side_has_audio(card, app.answer_shown);
-    if app.answer_shown {
-        let ratings = [Rating::Again, Rating::Hard, Rating::Good, Rating::Easy];
-        let intervals: Vec<(Rating, String)> = if card.answer_intervals.len() == 4 {
-            ratings
-                .into_iter()
-                .zip(card.answer_intervals.iter().cloned())
-                .collect()
-        } else {
-            app.scheduler
-                .preview_intervals(&card.card)
-                .into_iter()
-                .collect()
-        };
-        let mut spans = Vec::new();
-        for (i, (rating, interval)) in intervals.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::raw("     "));
-            }
-            spans.push(Span::styled(
-                format!(
-                    "[{}] {}  {}",
-                    rating_key(*rating),
-                    rating_label(*rating),
-                    interval
-                ),
-                match rating {
-                    Rating::Again => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-                    Rating::Hard => Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                    Rating::Good => Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                    Rating::Easy => Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                },
-            ));
-        }
-        let body = Paragraph::new(vec![
-            Line::from(spans).alignment(Alignment::Center),
-            Line::from(""),
-            play_hint_line(has_audio),
-        ])
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Rate recall "),
-        );
-        frame.render_widget(body, area);
-    } else {
-        let mut lines = vec![Line::from(Span::styled(
-            "Space  Show Answer",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .alignment(Alignment::Center)];
-        if has_audio {
-            lines.push(Line::from(""));
-            lines.push(
-                Line::from(vec![
-                    Span::styled(
-                        format!(" {NF_PLAY}  "),
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        "Play",
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled("  [m]", Style::default().fg(Color::DarkGray)),
-                ])
-                .alignment(Alignment::Center),
-            );
-        }
-        lines.push(Line::from(""));
-        lines.push(
-            Line::from(Span::styled(
-                "e edit  ·  Esc decks",
-                Style::default().fg(Color::DarkGray),
-            ))
-            .alignment(Alignment::Center),
-        );
-        let body = Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" "));
-        frame.render_widget(body, area);
-    }
 }
 
 #[cfg(test)]

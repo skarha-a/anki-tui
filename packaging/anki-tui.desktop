@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=anki-tui
+GenericName=Flashcards
+Comment=Anki reviews in a terminal, on the same collection
+Exec="@BIN@" --window
+Icon=anki
+Terminal=false
+Categories=Education;
+Keywords=anki;tui;flashcards;terminal;

@@ -142,6 +142,9 @@ impl Store {
                 review: row.get(4)?,
                 total: row.get(5)?,
                 level: 0,
+                collapsed: false,
+                has_children: false,
+                current: false,
             })
         })?;
 
@@ -344,33 +347,6 @@ impl Store {
         Ok(())
     }
 
-    /// Reset all cards in a deck to New (same as selecting all in browser → Reset).
-    pub fn forget_deck(&self, deck_id: i64) -> Result<usize> {
-        if self.uses_official_backend() {
-            return crate::anki_backend::forget_deck(deck_id);
-        }
-        let fsrs = rs_fsrs::Card::new();
-        let n = self.conn.execute(
-            "UPDATE cards SET
-                due = ?1, stability = ?2, difficulty = ?3, elapsed_days = ?4,
-                scheduled_days = ?5, reps = ?6, lapses = ?7, state = ?8, last_review = ?9
-             WHERE deck_id = ?10",
-            params![
-                fsrs.due.to_rfc3339(),
-                fsrs.stability,
-                fsrs.difficulty,
-                fsrs.elapsed_days,
-                fsrs.scheduled_days,
-                fsrs.reps,
-                fsrs.lapses,
-                CardState::from(fsrs.state) as i32,
-                fsrs.last_review.to_rfc3339(),
-                deck_id,
-            ],
-        )?;
-        Ok(n)
-    }
-
     pub fn delete_card(&self, card_id: i64) -> Result<()> {
         if self.uses_official_backend() {
             return crate::anki_backend::delete_card(card_id);
@@ -568,6 +544,9 @@ impl Store {
                 front_document: None,
                 back_document: None,
                 scheduling_states_hex: String::new(),
+                face: None,
+                counts: [0; 3],
+                queue_kind: 0,
                 fields: vec![
                     NoteField {
                         name: "Front".into(),

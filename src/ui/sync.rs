@@ -73,6 +73,14 @@ pub fn open(app: &mut App) {
     app.sync_log = crate::sync::auth_status();
 }
 
+/// `y` as in Anki: sync at once when signed in, otherwise ask for the login.
+pub fn sync_now(app: &mut App) {
+    match crate::sync::load_auth() {
+        Ok(Some(_)) if crate::sync::paths::official_ready() => start_job(app, SyncJob::Incremental),
+        _ => open(app),
+    }
+}
+
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     if app.sync_busy {
         return Ok(());
@@ -95,6 +103,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             };
         }
         KeyCode::F(1) => do_login(app),
+        KeyCode::F(2) | KeyCode::F(3) if crate::sync::paths::profile_dir().is_some() => {
+            app.sync_log = "Collezione del desktop: la sync completa (F2/F3) falla da Anki.".into();
+        }
         KeyCode::F(2) => start_job(app, SyncJob::FullDownload),
         KeyCode::F(3) => start_job(app, SyncJob::FullUpload),
         KeyCode::F(4) => {

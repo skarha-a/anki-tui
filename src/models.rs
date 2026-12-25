@@ -21,6 +21,55 @@ pub struct DeckCounts {
     pub total: i64,
     #[serde(default)]
     pub level: usize,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub has_children: bool,
+    #[serde(default)]
+    pub current: bool,
+}
+
+/// Card content for the study screen, with clozes numbered in reading order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CardFace {
+    pub front: Vec<FaceBlock>,
+    /// Replaces `front` once flipped, for templates without a separate answer field.
+    #[serde(default)]
+    pub answer_front: Vec<FaceBlock>,
+    #[serde(default)]
+    pub extra: Vec<FaceBlock>,
+    #[serde(default)]
+    pub clozes: usize,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FaceBlock {
+    Text { runs: Vec<FaceRun> },
+    Image { source: String, cloze: i32 },
+    Blank { cloze: i32 },
+    Separator,
+    Columns { columns: Vec<FaceColumn> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FaceColumn {
+    pub image: bool,
+    pub blocks: Vec<FaceBlock>,
+}
+
+/// `cloze` is -1 for ordinary text.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FaceRun {
+    pub text: String,
+    pub color: String,
+    pub background: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub cloze: i32,
 }
 
 impl DeckCounts {
@@ -145,6 +194,13 @@ pub struct StudyCard {
     pub back_document: Option<CardDocument>,
     #[serde(default)]
     pub scheduling_states_hex: String,
+    #[serde(default)]
+    pub face: Option<CardFace>,
+    /// new, learning, review still due in the deck
+    #[serde(default)]
+    pub counts: [i64; 3],
+    #[serde(default)]
+    pub queue_kind: usize,
     #[serde(default)]
     pub fields: Vec<NoteField>,
 }

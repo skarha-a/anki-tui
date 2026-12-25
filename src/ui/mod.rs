@@ -1,15 +1,22 @@
 pub(crate) mod add;
 pub(crate) mod browse;
+mod browser;
+mod clipboard;
 mod common;
 mod decks;
 pub(crate) mod edit;
+mod editor;
+mod face;
 mod options;
+mod rich;
 mod stats;
 pub(crate) mod study;
 mod sync;
+mod widgets;
+pub(crate) mod window;
 
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -30,6 +37,7 @@ use self::sync::SyncField;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     DeckBrowser,
+    Overview,
     Study,
     AddNote,
     Browse,
@@ -53,8 +61,6 @@ pub enum Modal {
     RenameDeck,
     ConfirmDeleteDeck,
     ConfirmDeleteCard,
-    /// Anki Cards → Reset (Forget) for whole deck
-    ConfirmResetDeck,
     Help,
 }
 
@@ -79,6 +85,7 @@ pub struct App {
     pub modal: Modal,
     pub status: String,
     pub decks: Vec<DeckCounts>,
+    pub heatmap: crate::anki_backend::Heatmap,
     pub selected_deck: usize,
     pub study_queue: Vec<StudyCard>,
     pub study_index: usize,
@@ -92,6 +99,9 @@ pub struct App {
     pub browse_focus_query: bool,
     pub browse_rows: Vec<BrowseRow>,
     pub browse_selected: usize,
+    /// Last change of the search text not searched yet.
+    pub browse_typed: Option<Instant>,
+    pub browse_return: Screen,
     pub edit_note_id: Option<i64>,
     pub edit_card_id: Option<i64>,
     pub edit_fields: Vec<(String, Input)>,
@@ -123,6 +133,12 @@ pub struct App {
     pub edit_return: Screen,
     pub pending_external: PendingExternal,
     pub study_started_at: Instant,
+    polled_at: Instant,
+    pub flipped_at: Instant,
+    /// Clear the terminal before the next frame (an image went away or moved).
+    pub repaint: bool,
+    pub face: face::FaceState,
+    pub last_rating: Option<rs_fsrs::Rating>,
 }
 
 impl App {
@@ -138,8 +154,9 @@ impl App {
             should_quit: false,
             screen: Screen::DeckBrowser,
             modal: Modal::None,
-            status: "Welcome to anki-tui — press ? for help".into(),
+            status: String::new(),
             decks: Vec::new(),
+            heatmap: Default::default(),
             selected_deck: 0,
             study_queue: Vec::new(),
             study_index: 0,
@@ -153,6 +170,8 @@ impl App {
             browse_focus_query: true,
             browse_rows: Vec::new(),
             browse_selected: 0,
+            browse_typed: None,
+            browse_return: Screen::DeckBrowser,
             edit_note_id: None,
             edit_card_id: None,
             edit_fields: Vec::new(),
@@ -181,6 +200,11 @@ impl App {
             edit_return: Screen::Browse,
             pending_external: PendingExternal::None,
             study_started_at: Instant::now(),
+            polled_at: Instant::now(),
+            flipped_at: Instant::now(),
+            repaint: false,
+            face: face::FaceState::default().next(),
+            last_rating: None,
         };
         if crate::sync::paths::migration_required() {
             app.status =
@@ -188,12 +212,25 @@ impl App {
                     .into();
         } else {
             app.refresh_decks()?;
+            // Start on the deck in use, like the desktop deck list.
+            if let Some(index) = app.decks.iter().position(|d| d.current) {
+                app.selected_deck = index;
+            }
         }
         Ok(app)
     }
 
     pub fn refresh_decks(&mut self) -> Result<()> {
+        // Decks can appear or go (collapse, sync): keep the same one selected.
+        let selected = self.current_deck_id();
         self.decks = self.store.list_deck_counts()?;
+        // Only the deck list shows it: not during reviews.
+        if self.screen == Screen::DeckBrowser && self.store.uses_official_backend() {
+            self.heatmap = crate::anki_backend::heatmap()?;
+        }
+        if let Some(index) = self.decks.iter().position(|d| Some(d.deck_id) == selected) {
+            self.selected_deck = index;
+        }
         if self.selected_deck >= self.decks.len() && !self.decks.is_empty() {
             self.selected_deck = self.decks.len() - 1;
         }
@@ -202,6 +239,40 @@ impl App {
 
     pub fn current_deck_id(&self) -> Option<i64> {
         self.decks.get(self.selected_deck).map(|d| d.deck_id)
+    }
+
+    /// Work that does not come from a key: search text settled, changes made in other windows.
+    pub fn tick(&mut self) -> Result<()> {
+        let result = browse::tick(self).and_then(|()| self.follow_changes());
+        if let Err(error) = result {
+            self.status = format!("Errore: {error:#}");
+        }
+        Ok(())
+    }
+
+    fn follow_changes(&mut self) -> Result<()> {
+        if self.sync_busy || self.polled_at.elapsed().as_millis() < 300 {
+            return Ok(());
+        }
+        self.polled_at = Instant::now();
+        if self.store.uses_official_backend() && crate::anki_backend::changed() {
+            self.refresh_decks()?;
+            if self.screen == Screen::Study {
+                study::follow_changes(self)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Letters go into a text field.
+    fn typing(&self) -> bool {
+        match self.screen {
+            Screen::Browse => self.browse_focus_query,
+            screen => matches!(
+                screen,
+                Screen::AddNote | Screen::EditNote | Screen::DeckOptions | Screen::Sync
+            ),
+        }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -218,7 +289,7 @@ impl App {
 
         // Global shortcuts when not typing heavily
         match (self.screen, key.code) {
-            (_, KeyCode::Char('?')) => {
+            (_, KeyCode::Char('?')) if !self.typing() => {
                 self.modal = Modal::Help;
                 return Ok(());
             }
@@ -231,6 +302,7 @@ impl App {
 
         match self.screen {
             Screen::DeckBrowser => decks::handle_key(self, key)?,
+            Screen::Overview => decks::handle_overview_key(self, key)?,
             Screen::Study => study::handle_key(self, key)?,
             Screen::AddNote => add::handle_key(self, key)?,
             Screen::Browse => browse::handle_key(self, key)?,
@@ -240,6 +312,12 @@ impl App {
             Screen::Sync => sync::handle_key(self, key)?,
         }
         Ok(())
+    }
+
+    pub fn handle_mouse(&mut self, event: MouseEvent, screen: Rect) {
+        if self.screen == Screen::Study && self.modal == Modal::None && !self.sync_busy {
+            study::handle_mouse(self, event, screen);
+        }
     }
 
     pub fn start_automatic_sync(&mut self) {
@@ -282,8 +360,9 @@ impl App {
                 };
                 common::input_insert_text(input, text);
             }
-            Screen::Browse => {
+            Screen::Browse if self.browse_focus_query => {
                 common::input_insert_text(&mut self.browse_query, text);
+                self.browse_typed = Some(Instant::now());
             }
             Screen::Sync if !self.sync_busy => {
                 let input = match self.sync_field {
@@ -370,23 +449,6 @@ impl App {
                 }
                 _ => self.modal = Modal::None,
             },
-            Modal::ConfirmResetDeck => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    if let Some(id) = self.current_deck_id() {
-                        match self.store.forget_deck(id) {
-                            Ok(n) => {
-                                self.status = format!(
-                                    "Reset {n} cards to New (Anki Forget) — ready to study again"
-                                );
-                                self.refresh_decks()?;
-                            }
-                            Err(e) => self.status = format!("Reset failed: {e}"),
-                        }
-                    }
-                    self.modal = Modal::None;
-                }
-                _ => self.modal = Modal::None,
-            },
             Modal::None => {}
         }
         Ok(())
@@ -395,12 +457,35 @@ impl App {
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    if matches!(app.screen, Screen::Study | Screen::Overview)
+        && app.modal == Modal::None
+        && !app.quit_after_sync
+    {
+        // Nothing fixed on screen while studying (OLED).
+        if app.screen == Screen::Study {
+            study::draw(frame, area, app);
+        } else {
+            app.media.reset();
+            decks::draw_overview(frame, area, app);
+        }
+        return;
+    }
+    // Everything in the middle of the screen, never stretched.
+    let (width, height) = match app.screen {
+        Screen::DeckBrowser => decks::size(app, area.height),
+        Screen::Browse => (190, (area.height * 4 / 5).max(30)),
+        Screen::EditNote => (190, 50),
+        Screen::AddNote => (110, 22),
+        Screen::Stats => (90, 14),
+        Screen::DeckOptions => (80, 13),
+        _ => (100, 28),
+    };
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(2),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(3),
     ])
-    .areas::<3>(area);
+    .areas::<3>(common::centered(area, width, height + 5));
 
     draw_title(frame, chunks[0], app);
     match app.screen {
@@ -409,6 +494,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             decks::draw(frame, chunks[1], app);
         }
         Screen::Study => study::draw(frame, chunks[1], app),
+        Screen::Overview => decks::draw_overview(frame, chunks[1], app),
         Screen::AddNote => {
             app.media.reset();
             add::draw(frame, chunks[1], app);
@@ -446,6 +532,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
     let title = match app.screen {
         Screen::DeckBrowser => "anki-tui · Decks",
         Screen::Study => "anki-tui · Study",
+        Screen::Overview => "anki-tui · Deck",
         Screen::AddNote => "anki-tui · Add",
         Screen::Browse => "anki-tui · Browse",
         Screen::Stats => "anki-tui · Stats",
@@ -461,7 +548,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled("? help", Style::default().fg(Color::DarkGray)),
+        Span::styled("? aiuto", Style::default().fg(Color::DarkGray)),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -469,25 +556,34 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let hints = match app.screen {
         Screen::DeckBrowser => {
-            "Enter study · a add · b browse · f reset deck · y sync · s stats · q quit"
+            "Invio studia · Ctrl+↑/↓ nuove di oggi · a aggiungi · b cerca · y sync · ? aiuto"
         }
-        Screen::Study => "Space show · 1-4 rate · e edit · f forget · m audio · Esc decks",
-        Screen::AddNote => "Tab fields · Ctrl+o/Alt+o image · Enter save · Esc back",
-        Screen::Browse => "/ search · Enter edit · s suspend · f forget · Esc decks",
-        Screen::Stats => "Esc decks",
-        Screen::EditNote => "Tab fields · Enter newline · Ctrl+o/Alt+o image · Ctrl+s save · Esc",
-        Screen::DeckOptions => "Tab fields · Enter save · Esc decks",
-        Screen::Sync => "F1 login · F5 incremental · F6 media · F2/F3 full · Esc",
+        Screen::Study | Screen::Overview => "",
+        Screen::AddNote => "Tab campo · Ctrl+o immagine · Invio salva · Esc indietro",
+        Screen::Browse => {
+            "/ cerca · Invio modifica · s sospendi · Canc elimina · Ctrl+z annulla · Esc indietro"
+        }
+        Screen::Stats => "Esc indietro",
+        Screen::EditNote => "Tab campo · Ctrl+o immagine · Ctrl+s salva · Ctrl+d elimina · Esc",
+        Screen::DeckOptions => "Tab campo · Invio salva · Esc indietro",
+        Screen::Sync => "F1 login · F5 sync · F6 media · F2/F3 completa · Esc",
     };
-    let text = format!(" {}  │  {}", app.status, hints);
-    frame.render_widget(
-        Paragraph::new(text).style(Style::default().fg(Color::DarkGray)),
-        area,
-    );
+    let lines = vec![
+        Line::default(),
+        Line::styled(
+            format!(" {}", app.status),
+            Style::default().fg(face::ITALIC),
+        ),
+        Line::styled(format!(" {hints}"), Style::default().fg(face::FAINT)),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
-    let popup = centered_rect(60, 40, area);
+    let popup = match app.modal {
+        Modal::Help => common::centered(area, 68, common::help_text().lines().count() as u16 + 2),
+        _ => common::centered(area, 70, 8),
+    };
     frame.render_widget(Clear, popup);
 
     match app.modal {
@@ -496,9 +592,9 @@ fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .title(" Help · any key to close "),
+                        .title(" Aiuto · un tasto per chiudere "),
                 )
-                .style(Style::default().fg(Color::White));
+                .style(Style::default());
             frame.render_widget(help, popup);
         }
         Modal::CreateDeck | Modal::RenameDeck => {
@@ -546,7 +642,7 @@ fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
         }
         Modal::ConfirmDeleteCard => {
             let body = Paragraph::new(vec![
-                Line::from("Delete this card/note permanently?"),
+                Line::from("Eliminare questa nota e tutte le sue carte? (Ctrl+z annulla)"),
                 Line::from(""),
                 Line::from("y confirm · any other key cancel"),
             ])
@@ -558,41 +654,6 @@ fn draw_modal(frame: &mut Frame, area: Rect, app: &App) {
             );
             frame.render_widget(body, popup);
         }
-        Modal::ConfirmResetDeck => {
-            let name = app
-                .decks
-                .get(app.selected_deck)
-                .map(|d| d.name.as_str())
-                .unwrap_or("?");
-            let body = Paragraph::new(vec![
-                Line::from(format!("Reset all cards in '{name}' to New?")),
-                Line::from("Like Anki: Cards → Reset (Forget). Review history kept but ignored."),
-                Line::from(""),
-                Line::from("y confirm · any other key cancel"),
-            ])
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Reset / Forget ")
-                    .border_style(Style::default().fg(Color::Yellow)),
-            );
-            frame.render_widget(body, popup);
-        }
         Modal::None => {}
     }
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::vertical([
-        Constraint::Percentage((100 - percent_y) / 2),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .areas::<3>(area);
-    Layout::horizontal([
-        Constraint::Percentage((100 - percent_x) / 2),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .areas::<3>(vertical[1])[1]
 }

@@ -6,7 +6,22 @@ use crate::db::collection_dir;
 
 const OFFICIAL_MARKER: &str = ".official-backend-v1";
 
+/// Anki Desktop profile folder used directly (same collection, no second copy).
+pub fn profile_dir() -> Option<PathBuf> {
+    std::env::var_os("ANKI_TUI_PROFILE")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn anki_dir() -> Result<PathBuf> {
+    if let Some(dir) = profile_dir() {
+        anyhow::ensure!(
+            dir.join("collection.anki2").is_file(),
+            "profilo Anki non trovato: {}",
+            dir.display()
+        );
+        return Ok(dir);
+    }
     let dir = collection_dir()?.join("anki");
     fs::create_dir_all(&dir)?;
     Ok(dir)
@@ -31,6 +46,9 @@ pub fn anki2_exists() -> bool {
 }
 
 pub fn official_ready() -> bool {
+    if profile_dir().is_some() {
+        return anki2_exists();
+    }
     anki_dir()
         .map(|dir| dir.join(OFFICIAL_MARKER).exists())
         .unwrap_or(false)
@@ -42,6 +60,9 @@ pub fn migration_required() -> bool {
 }
 
 pub fn mark_official_ready(anki_version: &str) -> Result<()> {
+    if profile_dir().is_some() {
+        return Ok(());
+    }
     let marker = anki_dir()?.join(OFFICIAL_MARKER);
     fs::write(&marker, format!("anki={anki_version}\n"))
         .with_context(|| format!("write {}", marker.display()))

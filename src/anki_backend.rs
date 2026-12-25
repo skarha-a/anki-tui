@@ -1,7 +1,10 @@
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
@@ -12,7 +15,11 @@ use crate::models::{
     BrowseRow, CardPreviewRender, Deck, DeckCounts, DeckOptions, NoteField, StatsSummary, StudyCard,
 };
 
-const HELPER: &str = include_str!("../scripts/anki_backend.py");
+const HELPER: &str = concat!(
+    include_str!("../scripts/anki_backend.py"),
+    include_str!("../scripts/anki_windows.py"),
+    "\nmain()\n"
+);
 const PROGRESS_PREFIX: &str = "ANKI_TUI_PROGRESS ";
 
 fn python_bin() -> PathBuf {
@@ -29,6 +36,10 @@ fn python_bin() -> PathBuf {
             PathBuf::from("python3")
         })
         .clone()
+}
+
+pub fn python_command() -> Command {
+    Command::new(python_bin())
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,9 +128,145 @@ fn decode_response<T: DeserializeOwned>(output: &[u8]) -> Result<T> {
     serde_json::from_value(response.result).context("decode official Anki backend result")
 }
 
-fn call<T: DeserializeOwned>(action: &str, args: Value) -> Result<T> {
+/// Connection to the helper that keeps the collection open. All windows of the program use
+/// the same one, so they share data and undo.
+struct Server {
+    stream: UnixStream,
+    output: BufReader<UnixStream>,
+}
+
+/// One socket per collection.
+fn address() -> Result<PathBuf> {
     let collection = crate::sync::paths::anki2_path()?;
-    call_at(&collection, action, args)
+    let full = std::fs::canonicalize(&collection).unwrap_or(collection);
+    let mut name = crate::sync::media::db::sha1_hex(full.to_string_lossy().as_bytes());
+    name.truncate(16);
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| crate::db::collection_dir(), |dir| Ok(PathBuf::from(dir)))?;
+    Ok(folder.join("anki-tui").join(format!("{name}.sock")))
+}
+
+impl Server {
+    fn start() -> Result<Self> {
+        let address = address()?;
+        let mut child = None;
+        for _ in 0..1500 {
+            if let Ok(stream) = UnixStream::connect(&address) {
+                if let Some(mut child) = child {
+                    // It ends by itself after the last window: collect it then.
+                    std::thread::spawn(move || Child::wait(&mut child));
+                }
+                let output = BufReader::new(stream.try_clone()?);
+                return Ok(Self { stream, output });
+            }
+            let running = match child.as_mut() {
+                Some(child) => Child::try_wait(child)?.is_none(),
+                None => false,
+            };
+            if !running {
+                if child.is_some() {
+                    bail!("official Anki backend stopped unexpectedly");
+                }
+                child = Some(
+                    Command::new(python_bin())
+                        .arg("-c")
+                        .arg(HELPER)
+                        .arg("serve")
+                        .arg(crate::sync::paths::anki2_path()?)
+                        .arg(&address)
+                        .process_group(0)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .context("start official Anki backend (python3)")?,
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        bail!("official Anki backend does not answer")
+    }
+
+    fn request(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.stream.write_all(input)?;
+        self.stream.write_all(b"\n")?;
+        let mut line = Vec::new();
+        if self.output.read_until(b'\n', &mut line)? == 0 {
+            bail!("official Anki backend stopped unexpectedly");
+        }
+        Ok(line)
+    }
+}
+
+static SERVER: Mutex<Option<Server>> = Mutex::new(None);
+
+fn server() -> MutexGuard<'static, Option<Server>> {
+    SERVER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Leave the helper; the last window that leaves closes the collection.
+pub fn shutdown() {
+    if let Some(mut running) = server().take() {
+        let _ = running.request(br#"{"action":"bye"}"#);
+    }
+}
+
+/// Another window changed the collection since the last time.
+pub fn changed() -> bool {
+    #[derive(Deserialize)]
+    struct Poll {
+        changed: bool,
+    }
+    server().is_some() && call::<Poll>("poll", json!({})).is_ok_and(|p| p.changed)
+}
+
+/// Any action of `anki_windows.py`.
+pub fn request<T: DeserializeOwned>(action: &str, args: Value) -> Result<T> {
+    call(action, args)
+}
+
+fn call<T: DeserializeOwned>(action: &str, args: Value) -> Result<T> {
+    let input = serde_json::to_vec(&json!({ "action": action, "args": args }))?;
+    let mut guard = server();
+    if guard.is_none() {
+        *guard = Some(Server::start()?);
+    }
+    let reply = guard.as_mut().expect("server just started").request(&input);
+    match reply {
+        Ok(line) => decode_response(&line),
+        Err(error) => {
+            // Never resend: the action may already have been applied.
+            guard.take();
+            Err(error)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Message {
+    message: String,
+}
+
+pub fn undo() -> Result<String> {
+    call::<Message>("undo", json!({})).map(|m| m.message)
+}
+
+pub fn new_limit(step: i64) -> Result<String> {
+    call::<Message>("new_limit", json!({ "step": step })).map(|m| m.message)
+}
+
+pub fn set_collapsed(deck_id: i64, collapsed: bool) -> Result<()> {
+    call(
+        "set_collapsed",
+        json!({ "deck_id": deck_id, "collapsed": collapsed }),
+    )
+}
+
+pub fn select_deck(deck_id: i64) -> Result<()> {
+    call("select_deck", json!({ "deck_id": deck_id }))
 }
 
 fn call_at<T: DeserializeOwned>(collection: &Path, action: &str, args: Value) -> Result<T> {
@@ -159,7 +306,12 @@ fn call_with_progress<T: DeserializeOwned>(
     on_progress: impl FnMut(BackendProgress),
 ) -> Result<T> {
     let collection = crate::sync::paths::anki2_path()?;
-    call_at_with_progress(&collection, action, args, on_progress)
+    // The sync process needs the collection for itself: the helper closes it, and answers
+    // the other windows that a sync is running.
+    call::<()>("release", json!({}))?;
+    let result = call_at_with_progress(&collection, action, args, on_progress);
+    let _ = call::<()>("take_back", json!({}));
+    result
 }
 
 fn call_at_with_progress<T: DeserializeOwned>(
@@ -324,10 +476,6 @@ pub fn forget_card(card_id: i64) -> Result<()> {
     call("forget_card", json!({ "card_id": card_id }))
 }
 
-pub fn forget_deck(deck_id: i64) -> Result<usize> {
-    call("forget_deck", json!({ "deck_id": deck_id }))
-}
-
 pub fn next_study_queue(deck_id: i64, limit: usize) -> Result<Vec<StudyCard>> {
     call("study_queue", json!({ "deck_id": deck_id, "limit": limit }))
 }
@@ -351,6 +499,28 @@ pub fn answer_card(
             "limit": limit,
         }),
     )
+}
+
+/// Reviews per day (0 = today, -1 = yesterday) and streaks, as in the Review Heatmap add-on.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Heatmap {
+    pub days: Vec<(i64, i64)>,
+    pub due: Vec<(i64, i64)>,
+    pub average: i64,
+    pub learned: i64,
+    pub longest: i64,
+    pub current: i64,
+    /// Day of the week of today, 0 = Monday.
+    pub weekday: i64,
+}
+
+pub fn heatmap() -> Result<Heatmap> {
+    call("heatmap", json!({}))
+}
+
+/// Queue of a card now: 0 new, 1 learning, 2 review, -1 suspended...
+pub fn card_queue(card_id: i64) -> Result<i64> {
+    call("card_queue", json!({ "card_id": card_id }))
 }
 
 pub fn browse(query: &str, limit: i64) -> Result<Vec<BrowseRow>> {

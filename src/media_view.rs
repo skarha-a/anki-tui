@@ -6,7 +6,7 @@ use ratatui::Frame;
 use ratatui_image::{
     picker::{Picker, ProtocolType},
     protocol::StatefulProtocol,
-    Resize, StatefulImage,
+    FilterType, Resize, ResizeEncodeRender, StatefulImage,
 };
 use regex::Regex;
 use std::io::Cursor;
@@ -167,17 +167,80 @@ fn html_tag_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?is)<[^>]+>").expect("html regex"))
 }
 
+/// `<img src>` may be URL-encoded ("a%20b.png").
+fn percent_decode(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = name
+            .get(i + 1..i + 3)
+            .filter(|_| bytes[i] == b'%')
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(bytes[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).replace(['/', '\\'], "_")
+}
+
 pub fn media_path(fname: &str) -> Result<PathBuf> {
     let folder = paths::media_folder()?;
     let name = Path::new(fname)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| fname.to_string());
-    let path = folder.join(&name);
+    let mut path = folder.join(&name);
+    if !path.exists() && name.contains('%') {
+        path = folder.join(percent_decode(&name));
+    }
     if !path.exists() {
         bail!("media file missing: {name} under {}", folder.display());
     }
     Ok(path)
+}
+
+/// Anki card zoom (1.4) x screen scale (1.25).
+fn image_zoom() -> f32 {
+    static ZOOM: OnceLock<f32> = OnceLock::new();
+    *ZOOM.get_or_init(|| {
+        std::env::var("ANKI_TUI_ZOOM")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.25, 8.0)
+    })
+}
+
+/// OLED: images at the same opacity as the desktop template (over black).
+fn image_level() -> f32 {
+    static LEVEL: OnceLock<f32> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        std::env::var("ANKI_TUI_IMG")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.05, 1.0)
+    })
+}
+
+/// Under the mouse: 0.8 on the desktop cards, times their overall 0.85.
+fn zoom_level() -> f32 {
+    image_level().max(0.68)
+}
+
+fn dim_image(image: image::DynamicImage, level: f32) -> image::DynamicImage {
+    if level >= 1.0 {
+        return image;
+    }
+    let mut pixels = image.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        let alpha = pixel[3] as f32 / 255.0 * level;
+        for channel in 0..3 {
+            pixel[channel] = (pixel[channel] as f32 * alpha) as u8;
+        }
+        pixel[3] = 255;
+    }
+    image::DynamicImage::ImageRgba8(pixels)
 }
 
 pub fn kitty_supported() -> bool {
@@ -217,11 +280,26 @@ pub fn mpv_available() -> bool {
         .unwrap_or(false)
 }
 
+struct Zoom {
+    source: String,
+    area: ratatui::layout::Rect,
+    full: bool,
+    image: StatefulProtocol,
+}
+
 /// Active media playback / display session for the study screen.
 pub struct MediaSession {
     player: Option<Child>,
+    /// Answer sound; separate so the next card does not cut it off.
+    effect: Option<Child>,
     picker: Option<Picker>,
     images: Vec<(String, StatefulProtocol)>,
+    /// Where the images of the current frame are.
+    placed: Vec<(String, ratatui::layout::Rect)>,
+    /// Enlarged image under the mouse.
+    zoom: Option<Zoom>,
+    /// Original size in pixels, by file name.
+    pixels: std::collections::HashMap<String, (u32, u32)>,
     last_key: Option<(i64, bool)>,
     last_image_sources: Vec<String>,
     pub last_image_status: Option<String>,
@@ -237,8 +315,12 @@ impl MediaSession {
     pub fn new() -> Self {
         Self {
             player: None,
+            effect: None,
             picker: None,
             images: Vec::new(),
+            placed: Vec::new(),
+            zoom: None,
+            pixels: std::collections::HashMap::new(),
             last_key: None,
             last_image_sources: Vec::new(),
             last_image_status: None,
@@ -251,7 +333,15 @@ impl MediaSession {
             return;
         }
         let picker = match Picker::from_query_stdio() {
-            Ok(p) => p,
+            Ok(mut p) => {
+                // The library only knows Konsole's Sixel/Kitty problems and falls back to
+                // blocks; Konsole does draw iTerm2 inline images at full resolution.
+                let konsole = std::env::var("KONSOLE_VERSION").is_ok_and(|v| !v.is_empty());
+                if konsole && p.protocol_type() == ProtocolType::Halfblocks {
+                    p.set_protocol_type(ProtocolType::Iterm2);
+                }
+                p
+            }
             Err(_) => {
                 // Fallback when capability query fails (e.g. nested TERM).
                 let mut p = Picker::halfblocks();
@@ -262,6 +352,13 @@ impl MediaSession {
             }
         };
         self.picker = Some(picker);
+    }
+
+    /// Same terminal as another session: no need to ask it again.
+    pub fn init_like(&mut self, other: &Self) {
+        if self.picker.is_none() {
+            self.picker.clone_from(&other.picker);
+        }
     }
 
     /// Drop detected picker (e.g. after TUI suspend/restore).
@@ -284,6 +381,8 @@ impl MediaSession {
 
     pub fn clear_images(&mut self) {
         self.images.clear();
+        self.placed.clear();
+        self.zoom = None;
         self.last_image_sources.clear();
     }
 
@@ -337,7 +436,10 @@ impl MediaSession {
                 })
                 .collect();
             if !sounds.is_empty() {
-                if let Ok(paths) = sounds.iter().map(|f| media_path(f)).collect::<Result<Vec<_>>>()
+                if let Ok(paths) = sounds
+                    .iter()
+                    .map(|f| media_path(f))
+                    .collect::<Result<Vec<_>>>()
                 {
                     let _ = self.play_mpv_playlist(&paths);
                 }
@@ -364,7 +466,211 @@ impl MediaSession {
         Ok(())
     }
 
-    fn load_image(&self, fname: &str) -> Result<StatefulProtocol> {
+    /// Study screen: load every image of the card once, and play its sounds when
+    /// the visible side changes.
+    pub fn prepare_face(&mut self, key: (i64, bool), images: &[String], sounds_html: &str) {
+        self.init_picker();
+        if self.last_key != Some(key) {
+            self.last_key = Some(key);
+            self.stop_audio();
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for cap in sound_re().captures_iter(sounds_html) {
+                if let Ok(path) = media_path(&cap[1]) {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+            let _ = self.play_mpv_playlist(&paths);
+        }
+        if images == self.last_image_sources {
+            return;
+        }
+        self.images.clear();
+        self.zoom = None;
+        self.last_image_sources = images.to_vec();
+        for source in images {
+            if let Ok(image) = self.load_image(source) {
+                self.images.push((source.clone(), image));
+            }
+        }
+    }
+
+    /// Random file from the folders of the desktop "Answer Sounds" add-on.
+    pub fn play_answer_sound(&mut self, kind: &str) {
+        let folder = match std::env::var_os("ANKI_TUI_SOUNDS") {
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir).join(kind),
+            _ => return,
+        };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    ["mp3", "wav", "ogg", "opus", "flac", "m4a", "aac"]
+                        .contains(&e.to_ascii_lowercase().as_str())
+                })
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as usize / 1000);
+        let file = files.swap_remove(nanos % files.len());
+        if let Some(mut old) = self.effect.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+        self.effect = Command::new("mpv")
+            .args([
+                "--no-config",
+                "--no-video",
+                "--no-terminal",
+                "--audio-channels=7.1,5.1,stereo",
+            ])
+            .arg(file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.placed.clear();
+    }
+
+    /// Mouse over an image: enlarge it 1.5x like the desktop cards (`full`, after a
+    /// click: as large as the screen allows) and make it brighter.
+    /// Returns true when the picture on screen must change.
+    pub fn hover(
+        &mut self,
+        mouse: ratatui::layout::Position,
+        click: bool,
+        screen: ratatui::layout::Rect,
+    ) -> bool {
+        let target = match &self.zoom {
+            Some(zoom) if zoom.area.contains(mouse) => {
+                if !click {
+                    return false;
+                }
+                Some((zoom.source.clone(), !zoom.full))
+            }
+            _ => self
+                .placed
+                .iter()
+                .find(|(_, area)| area.contains(mouse))
+                .map(|(source, _)| (source.clone(), click)),
+        };
+        let Some((source, full)) = target else {
+            return self.zoom.take().is_some();
+        };
+        let Some(base) = self.placed.iter().find(|(s, _)| *s == source).map(|p| p.1) else {
+            return self.zoom.take().is_some();
+        };
+        let mut scale = (screen.width as f32 / base.width.max(1) as f32)
+            .min(screen.height as f32 / base.height.max(1) as f32);
+        if !full {
+            scale = scale.min(1.5);
+        }
+        let scale = scale.max(1.0);
+        let width = ((base.width as f32 * scale) as u16).min(screen.width);
+        let height = ((base.height as f32 * scale) as u16).min(screen.height);
+        // Centred on the original, but always inside the screen: the mouse stays on it.
+        let place = |start: u16, old: u16, new: u16, low: u16, high: u16| {
+            (start + old / 2)
+                .saturating_sub(new / 2)
+                .clamp(low, high - new)
+        };
+        let area = ratatui::layout::Rect::new(
+            place(base.x, base.width, width, screen.x, screen.right()),
+            place(base.y, base.height, height, screen.y, screen.bottom()),
+            width,
+            height,
+        );
+        let image = match self.zoom.take() {
+            Some(zoom) if zoom.source == source => Some(zoom.image),
+            _ => self.open_image(&source, zoom_level()).ok(),
+        };
+        self.zoom = image.map(|mut image| {
+            // Encode now, while the old picture is still up: doing it after the
+            // screen has been cleared shows an empty screen for a moment.
+            let resize = Resize::Scale(Some(FilterType::Lanczos3));
+            let size = ratatui::layout::Size::new(area.width, area.height);
+            if let Some(size) = image.needs_resize(&resize, size) {
+                image.resize_encode(&resize, size);
+            }
+            Zoom {
+                source,
+                area,
+                full,
+                image,
+            }
+        });
+        true
+    }
+
+    /// Drop the enlarged image (card or side changed). True if there was one.
+    pub fn end_zoom(&mut self) -> bool {
+        self.zoom.take().is_some()
+    }
+
+    pub fn draw_zoom(&mut self, frame: &mut Frame) {
+        if let Some(zoom) = self.zoom.as_mut() {
+            frame.render_widget(ratatui::widgets::Clear, zoom.area);
+            frame.render_stateful_widget(
+                StatefulImage::new().resize(Resize::Scale(Some(FilterType::Lanczos3))),
+                zoom.area,
+                &mut zoom.image,
+            );
+        }
+    }
+
+    pub fn fit_size(
+        &self,
+        source: &str,
+        max: ratatui::layout::Size,
+    ) -> Option<ratatui::layout::Size> {
+        self.images.iter().find(|(name, _)| name == source)?;
+        let (w, h) = *self.pixels.get(source)?;
+        let font = self.picker.as_ref()?.font_size();
+        let (font_w, font_h) = (font.width.max(1) as f32, font.height.max(1) as f32);
+        let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+        // Small pictures are enlarged as much as the desktop cards do, never more.
+        let scale = image_zoom()
+            .min(max.width as f32 * font_w / w)
+            .min(max.height as f32 * font_h / h);
+        Some(ratatui::layout::Size::new(
+            ((w * scale / font_w).ceil() as u16).clamp(1, max.width.max(1)),
+            ((h * scale / font_h).ceil() as u16).clamp(1, max.height.max(1)),
+        ))
+    }
+
+    pub fn render_exact(&mut self, frame: &mut Frame, area: ratatui::layout::Rect, source: &str) {
+        self.placed.push((source.to_string(), area));
+        // Terminal images cannot overlap: leave out those under the enlarged one.
+        if self.zoom.as_ref().is_some_and(|z| z.area.intersects(area)) {
+            return;
+        }
+        if let Some((_, proto)) = self.images.iter_mut().find(|(name, _)| name == source) {
+            // The library's default filter is nearest-neighbour.
+            frame.render_stateful_widget(
+                StatefulImage::new().resize(Resize::Scale(Some(FilterType::Lanczos3))),
+                area,
+                proto,
+            );
+        }
+    }
+
+    fn load_image(&mut self, fname: &str) -> Result<StatefulProtocol> {
+        self.open_image(fname, image_level())
+    }
+
+    fn open_image(&mut self, fname: &str, level: f32) -> Result<StatefulProtocol> {
         let Some(picker) = self.picker.as_ref() else {
             bail!("picker not ready");
         };
@@ -374,7 +680,9 @@ impl MediaSession {
             .with_guessed_format()
             .context("guess image format")
             .and_then(|reader| reader.decode().context("decode image"))?;
-        Ok(picker.new_resize_protocol(dyn_img))
+        self.pixels
+            .insert(fname.to_string(), (dyn_img.width(), dyn_img.height()));
+        Ok(picker.new_resize_protocol(dim_image(dyn_img, level)))
     }
 
     pub fn image_cell_size_for(
@@ -488,6 +796,10 @@ impl MediaSession {
 impl Drop for MediaSession {
     fn drop(&mut self) {
         self.stop_audio();
+        if let Some(mut effect) = self.effect.take() {
+            let _ = effect.kill();
+            let _ = effect.wait();
+        }
         self.clear_images();
     }
 }
@@ -528,5 +840,34 @@ mod tests {
                 FlowItem::Text("\n苹果".into()),
             ]
         );
+    }
+
+    #[test]
+    fn hover_enlarges_inside_the_screen() {
+        use ratatui::layout::{Position, Rect};
+        let mut media = MediaSession::new();
+        media.picker = Some(Picker::halfblocks());
+        let screen = Rect::new(0, 0, 200, 50);
+        let base = Rect::new(170, 2, 30, 20);
+        media.placed.push(("a.png".into(), base));
+        let image =
+            || Picker::halfblocks().new_resize_protocol(image::DynamicImage::new_rgb8(30, 40));
+        media.zoom = Some(Zoom {
+            source: "a.png".into(),
+            area: base,
+            full: false,
+            image: image(),
+        });
+        // Still on the image: nothing to redraw. Click: as large as possible.
+        assert!(!media.hover(Position::new(180, 5), false, screen));
+        assert!(media.hover(Position::new(180, 5), true, screen));
+        let zoom = media.zoom.as_ref().unwrap();
+        assert!(zoom.full && zoom.area.height == 50);
+        assert_eq!(zoom.area.intersection(screen), zoom.area);
+        assert!(zoom.area.contains(Position::new(180, 5)));
+        // Mouse away: back to normal, once.
+        assert!(media.hover(Position::new(5, 40), false, screen));
+        assert!(media.zoom.is_none());
+        assert!(!media.hover(Position::new(5, 40), false, screen));
     }
 }

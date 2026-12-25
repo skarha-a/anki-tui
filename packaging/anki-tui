@@ -1,0 +1,37 @@
+#!/bin/sh
+# Launcher of anki-tui. Settings go in ~/.config/anki-tui/config.sh, not here:
+# this file is replaced at every update.
+config="${XDG_CONFIG_HOME:-$HOME/.config}/anki-tui/config.sh"
+# shellcheck disable=SC1090
+[ -f "$config" ] && . "$config"
+export ANKI_TUI_PROFILE ANKI_TUI_PYTHON ANKI_TUI_IMG ANKI_TUI_SOUNDS ANKI_TUI_COLORS
+[ -n "$ANKI_TUI_PYTHON" ] || unset ANKI_TUI_PYTHON
+[ -n "$ANKI_TUI_IMG" ] || unset ANKI_TUI_IMG
+[ -n "$ANKI_TUI_COLORS" ] || unset ANKI_TUI_COLORS
+# FSRS Helper add-on, when Anki has it (set it to an empty value to turn the menu off).
+export ANKI_TUI_FSRS="${ANKI_TUI_FSRS-${ANKI_TUI_PROFILE%/*}/addons21/759844606}"
+export ANKI_TUI_STATS="${ANKI_TUI_STATS-}"
+bin="${ANKI_TUI_BIN:-$HOME/.local/lib/anki-tui/anki-tui}"
+
+if [ "$1" != "--window" ]; then
+    export ANKI_TUI_ZOOM="${ANKI_TUI_ZOOM-1}"
+    exec "$bin" "$@"
+fi
+
+command -v konsole >/dev/null || { echo "anki-tui --window needs Konsole; run anki-tui in your terminal instead" >&2; exit 1; }
+
+# A window of its own: full-screen Konsole with your default profile. On a scaled Wayland
+# screen Konsole enlarges pictures and they look blurred; on XWayland it works with real
+# pixels, and telling it the right DPI keeps the text at its usual size.
+scale="${ANKI_TUI_SCALA:-$(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' |
+    awk '/^Output/{p=0} $1=="priority"{p=($2==1)} p&&$1=="Scale:"{print $2; exit}')}"
+export ANKI_TUI_SCALA="${scale:-1}"
+export ANKI_TUI_ZOOM="${ANKI_TUI_ZOOM-$ANKI_TUI_SCALA}"
+if [ -n "$DISPLAY" ]; then
+    export QT_QPA_PLATFORM=xcb QT_ENABLE_HIGHDPI_SCALING=0
+    QT_FONT_DPI=$(LC_ALL=C awk "BEGIN{printf \"%d\", 96*$ANKI_TUI_SCALA+0.5}")
+    export QT_FONT_DPI
+fi
+exec konsole --separate --fullscreen --hide-menubar --hide-tabbar \
+    -e sh -c 'unset QT_QPA_PLATFORM QT_ENABLE_HIGHDPI_SCALING QT_FONT_DPI
+        "$0" || { printf "\nPress Enter to close "; read -r _; }' "$bin"

@@ -1,124 +1,323 @@
-# anki-tui
+# anki-tui (fork)
 
-用 Rust（ratatui）写的终端 Anki 客户端，底层直接用 Anki 官方调度器。
+Study, edit and search your **real Anki collection** from the terminal. Scheduling, undo,
+templates and sync are done by Anki's own library; this program draws them with Rust and
+[ratatui](https://ratatui.rs).
 
-中文 | [English](README.en.md)
+This is a fork of [kenis1108/anki-tui](https://github.com/kenis1108/anki-tui), which provided the
+base: official scheduler, deck list, reviews, statistics and AnkiWeb sync. Its original documentation is in
+[English](docs/README.upstream.en.md) and [Chinese](docs/README.upstream.zh.md).
 
-## 特点
+> [!WARNING]
+> - **It works on your real cards.** Make a backup first: in Anki, *File › Export › Anki
+>   Collection Package (.colpkg)*.
+> - **Anki and anki-tui cannot be open together.** The collection allows one program at a time.
+> - **The interface is in Italian.** The answer buttons and some screens inherited from the
+>   original are in English. The tables below translate the keys and menus.
+> - It is a personal project, written with the help of an AI assistant (Claude), developed and used on
+>   **Linux, KDE Plasma and Konsole**. Other setups are untested.
 
-- **牌组层级与每日数量**，直接取官方 `deck_due_tree()`
-- **学习会话**用 Anki 原本的队列、选项、间隔和 revlog
-- **新增 / 编辑 / 删除** 笔记，多字段笔记类型不会被压扁
-- **浏览与搜索**卡片，可挂起 / 取消挂起
-- **牌组选项** —— 每日新卡数、每日复习数
-- **统计** —— 整体概览与复习活动
-- **AnkiWeb 同步**（集合与媒体）走官方后端
-- 同步模式下，影子 `collection.anki2` 是唯一权威数据源
-- 学习时看媒体：**音频用 mpv**，**图片用 Kitty graphics 协议**
+## Contents
 
-## 依赖
+[What this fork changes](#what-this-fork-changes) ·
+[Install](#install) ·
+[Settings](#settings) ·
+[How to use it](#how-to-use-it) ·
+[How it is made](#how-it-is-made) ·
+[Limits](#limits) ·
+[Troubleshooting](#troubleshooting) ·
+[Development](#development) ·
+[Credits and licence](#credits-and-licence)
 
-`cargo run` 只装 Rust crate，下面这些系统工具得自己装。
+## What this fork changes
 
-### 构建
+| | Original | This fork |
+|---|---|---|
+| **Collection** | Its own copy, kept equal through AnkiWeb | Can open the desktop profile directly: same cards, same history, no second copy |
+| **Edit and add** | A form inside the program | A separate terminal window with formatting, colours, lists, cloze, pictures, audio, formulas, HTML, tags, fields, card templates and preview |
+| **Search** | A list with search | A separate window modelled on Anki's browser: menus, sidebar, sortable columns, built-in editor, multiple selection, right click |
+| **Several windows** | One | As many as you like; they share data and undo, and a change in one appears in the others |
+| **Cards** | Drawn from the top, with a title and frames | Only the card on screen. It moves inside the middle of the screen at every question, to spare OLED panels |
+| **Cloze** | Shown all together | Revealed one at a time, if you want |
+| **Pictures** | Kitty protocol | Also full resolution in Konsole; enlarged under the mouse, full screen with a click |
+| **Mouse** | – | Everywhere |
+| **Undo** | – | `Ctrl+Z`, Anki's own undo |
+| **New cards today** | Permanent deck limit | Also one more or one less, only for today and for that deck |
+| **FSRS Helper** | – | Its tools in a menu, if you have the add-on |
+| **Review heatmap** | – | Under the deck list |
 
-- Rust 工具链（`cargo`）
+Two keys were removed from the deck list on purpose, `f` (reset cards) and `d` (delete deck):
+they are easy to press by mistake, above all with a controller. Deleting is now `Delete`.
 
-### 运行时（必需）
+## Install
 
-**Python 3 + [`anki`](https://pypi.org/project/anki/)** —— 提供官方集合、调度器和 AnkiWeb 同步。缺了它，登录与 F2–F5 会报 `No module named 'anki'`。
+### What you need
 
-Homebrew 的 Python 受 PEP 668 管理，升级后 `pip install --user` 经常失败。改用项目内 venv：
+| | Why |
+|---|---|
+| **Linux** | The windows talk through a Unix socket, and the installer follows Linux folders |
+| **Rust** (`cargo`) | To build it: [rustup.rs](https://rustup.rs) |
+| **Python 3** with the **`anki`** library | The real Anki engine. Same version as your Anki |
+| **PyQt6** for that Python | Copy and paste with other programs. Optional |
+| **Konsole** | The separate windows. Without it they open one at a time in the same terminal |
+| **mpv** | Audio on cards and answer sounds. Optional |
+| **PipeWire** (`pw-record`) and **ffmpeg** | Recording audio in the editor. Optional |
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -U pip anki
+Several distributions ship Anki with the system's Python, and then the library is already there. Check:
 
-# 验证（anki-tui 会自动优先使用 ./.venv/bin/python3）
-.venv/bin/python -c 'from anki.collection import Collection'
+```sh
+python3 -c 'from anki.collection import Collection; print("ok")'
 ```
 
-也可以手动指定：`ANKI_TUI_PYTHON=/path/to/python`。
+### Steps
 
-`anki` 包版本尽量跟 Anki Desktop 对齐；Homebrew 升级默认 Python 后，venv 要重建。
+1. Open Anki, read its version in *Help › About*, make a backup, and **close it**.
+2. Download and install:
 
-### 运行时（媒体，可选）
+   ```sh
+   git clone https://github.com/skarha-a/anki-tui
+   cd anki-tui
+   ./install.sh
+   ```
 
-| 工具 | 用途 | 说明 |
-|------|----------|------|
-| **[mpv](https://mpv.io/)** | 播放音频（`[sound:…]`） | 想听卡片音频就得装，例如 `brew install mpv` |
-| **Nerd Font**（如 JetBrainsMono NF） | 有音频的卡片上那个 `󰐊` 图标 | 可选；没有的话会显示成方块 |
-| **[yazi](https://yazi-rs.github.io/)** | 新增 / 编辑时选图片（`Ctrl+o` / `Alt+o`） | 可选；没装则插入图片会报错 |
-| **[Kitty](https://sw.kovidgoyal.net/kitty/)**（或支持 Kitty 协议的终端） | 内联图片（`<img src="…">`） | 需要 [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)，WezTerm 也可以。普通终端只能看到 `[img]` 占位符 |
+   If the check above failed (for example with the Anki from the official website or from Flatpak),
+   let the installer put the library in a private folder, in the version of your Anki:
 
-没有 mpv 也能学习，只是音频被跳过；没有 Kitty 协议，图片只显示为 `[img]`。
+   ```sh
+   ./install.sh --venv 25.9.2     # your version here
+   ```
 
-## 运行
+   With more than one profile, or a profile in an unusual place, name it:
 
-```bash
-python3 -m venv .venv                 # 一次
-.venv/bin/pip install anki            # 每个 venv / 每次 Python 升级
-cargo run --release
+   ```sh
+   ./install.sh --profile ~/.local/share/Anki2/Name
+   ```
+
+   The two options can be used together.
+3. Run it:
+
+   ```sh
+   anki-tui            # in the terminal you are in
+   anki-tui --window   # in a full-screen Konsole of its own
+   ```
+
+   `--window` is also in the application menu as **anki-tui**. On a scaled Wayland screen it is the
+   better choice: pictures stay sharp.
+
+> [!IMPORTANT]
+> Use an `anki` library with the **same version** as your Anki. A newer one can upgrade the
+> collection to a format that the older program no longer opens.
+
+### What gets installed
+
+| File | |
+|---|---|
+| `~/.local/lib/anki-tui/` | The program, and the private Python library with `--venv` |
+| `~/.local/bin/anki-tui` | The launcher |
+| `~/.local/share/applications/anki-tui.desktop` | The menu entry |
+| `~/.config/anki-tui/config.sh` | Your settings; updates never change it |
+
+**Update:** `git pull && ./install.sh` (add `--venv VERSION` again if you used it).
+**Remove:** `./install.sh --uninstall`. Your cards and settings stay.
+
+## Settings
+
+They are in `~/.config/anki-tui/config.sh`, one `NAME=value` per line.
+
+| Name | Meaning | Default |
+|---|---|---|
+| `ANKI_TUI_PROFILE` | Anki profile: the folder with `collection.anki2`. Empty = a separate collection, as in the original | found by the installer |
+| `ANKI_TUI_PYTHON` | Python that has the `anki` library | found by the installer |
+| `ANKI_TUI_IMG` | Brightness of the pictures, 0.05–1 | `1` |
+| `ANKI_TUI_ZOOM` | Size of the pictures, 0.25–8 | `1`; with `--window`, the screen scale |
+| `ANKI_TUI_SOUNDS` | Folder with the subfolders `again`, `hard`, `good`, `easy`, `graduate`, `suspended`, `finish.deck`. After an answer it plays a random file from the right one | none |
+| `ANKI_TUI_COLORS` | Text colours of the editor, `Name=#rrggbb,Name=#rrggbb` | six colours |
+| `ANKI_TUI_FSRS` | Folder of the FSRS Helper add-on | `addons21/759844606` beside the profile |
+| `ANKI_TUI_SCALA` | Screen scale used by `--window` | from `kscreen-doctor` |
+
+Font, text colour, background and transparency come from your terminal profile.
+
+## How to use it
+
+### Decks
+
+| Key | |
+|---|---|
+| `↑` `↓` | Choose a deck |
+| `←` `→` | Close / open its subdecks |
+| `Enter`, `Enter` | Open the deck, then study |
+| `Ctrl+↑` `Ctrl+↓` | One more / one less new card, only today and only in this deck |
+| `a` | Add notes (window) |
+| `b` | Search the cards (window) |
+| `s` | Statistics |
+| `o` | Permanent daily limits of the deck |
+| `n` / `r` / `Delete` | New deck / rename / delete |
+| `y` | Sync with AnkiWeb |
+| `Ctrl+Z` | Undo |
+| `?` / `q` | Help / quit |
+
+### Study
+
+| Key | |
+|---|---|
+| `→` / `←` | Reveal the next cloze / cover it again |
+| `Space` or `Enter` | Show the answer; again, answer *Good* |
+| `1` `2` `3` `4` | *Again*, *Hard*, *Good*, *Easy* |
+| `↑` `↓` or wheel | Scroll a long card |
+| Mouse over a picture | Enlarge it; a click shows it full screen |
+| `Ctrl+Z` or `u` | Undo the last answer |
+| `e` | Edit this note (window) |
+| `b` | Show this card in the browser (window) |
+| `Ctrl+↑` `Ctrl+↓` | One more / one less new card today |
+| `m` | Play the audio again |
+| `d` or `Esc` | Back to the decks |
+
+### Editing and adding notes
+
+Changes to an existing note are saved by themselves, also when the terminal is closed abruptly.
+Every button of the bar can be clicked.
+
+| Key | |
+|---|---|
+| `Tab` / `Shift+Tab` | Next / previous field, then tags |
+| `Ctrl+B` `Ctrl+I` `Ctrl+U` | Bold, italic, underline |
+| `Alt+↑` / `Alt+↓` | Superscript / subscript |
+| `F7` / `F8` | Last text colour / choose one |
+| `Ctrl+R` | Remove the formatting |
+| `Alt+C` / `Alt+S` | Cloze with a new number / with the same number |
+| `F3` / `F5` | Attach a file / record audio |
+| `Ctrl+T` | Formulas (MathJax, LaTeX) |
+| `Alt+H` | HTML of the field |
+| `Alt+P` | Preview |
+| `Ctrl+L` | Card templates |
+| `Ctrl+Z` | Undo |
+| `Esc` | Save and close |
+
+Only while adding: `Ctrl+S` or `Ctrl+Enter` adds the note, `Ctrl+N` chooses the note type, `Ctrl+D`
+the deck, `F9` keeps a field after adding, `Ctrl+H` shows what you added.
+
+### Browser
+
+Type a search as in Anki (`deck:History is:due`), then `Enter`. `F10` opens the menus, a right click
+the card menu, `F1` the list of all keys. A click on the sidebar searches, `Ctrl`+click adds to the
+search; a click on a column title sorts.
+
+| Menu | What is inside |
+|---|---|
+| **Modifica** (Edit) | Undo, redo, select all, select notes, invert, filtered deck, save this search |
+| **Note** (Notes) | Add, copy, duplicate, export, add and remove tags, mark, change note type, find duplicates, find and replace, delete |
+| **Carte** (Cards) | Change deck, set due date, grade now, reset, reposition, suspend, bury, flags, card info |
+| **Vai** (Go) | Search, sidebar, list, note, previous and next card |
+| **Vista** (View) | Cards or notes, columns, preview, show or hide sidebar and editor |
+| **FSRS** | See below |
+| **Aiuto** (Help) | Keys and search syntax |
+
+### FSRS menu
+
+It needs [FSRS Helper](https://ankiweb.net/shared/info/759844606) installed in Anki, except for the
+first entry. `Ctrl+Z` undoes the changes to the cards.
+
+| Entry | |
+|---|---|
+| **Giorni leggeri della settimana** | Easy days of each preset: *Normale*, *Ridotto* (reduced), *Minimo* (minimum) |
+| **Giorni leggeri in date precise** | Move cards away from chosen dates, such as an exam |
+| **Applica ora i giorni leggeri** | Move the cards already scheduled, too |
+| **Ripianifica…** | Reschedule recent cards, all of them, or the selected ones |
+| **Programma una pausa** | Move reviews after a break and spread them |
+| **Rimanda / Anticipa** | Postpone / advance some cards |
+| **Limita i ripassi al giorno** | Move reviews above a daily maximum (*Flatten*) |
+| **Distanzia le carte sorelle** | Keep cards of the same note apart |
+
+Easy days and Anki's load balancer work during normal reviews without any of this: answers go
+through Anki's own scheduler.
+
+### Sync
+
+Press `y`. The first time it asks for your AnkiWeb account; the password goes to Anki's login and
+only the key it returns is stored, in anki-tui's data folder. Once signed in, it also syncs when it starts and before it
+closes. With a desktop profile, a full upload or download has to be done from Anki.
+
+## How it is made
+
+```
+ anki-tui            anki-tui --browser     anki-tui --modifica      Rust windows, one
+ (decks, study)      (search)               (editor)                 terminal each
+        │                   │                      │
+        └──────── JSON lines on a Unix socket ─────┘
+                            │
+                  one Python process                                 Anki's `anki` library
+                            │
+                  collection.anki2 + media                           your Anki profile
 ```
 
-建议在 **Kitty**（或 WezTerm）里跑，图片才能渲染。
+- **One owner.** The first window starts a Python process, which is the only one to open the collection. The
+  others connect to its socket in `$XDG_RUNTIME_DIR/anki-tui/`. When the last window closes, the
+  process ends and the collection is free for Anki.
+- **Anki does the work.** Queues, answers, intervals, templates, search, undo and sync are calls to
+  Anki's library, never SQL that rewrites cards.
+- **Changes travel.** Windows ask the process several times a second whether something changed, and redraw if so.
+- **Text without losses.** The editor reads a field's HTML into pieces and writes back what it does not
+  know unchanged, so opening and closing a note does not alter it.
+- **Add-on code is not copied.** The FSRS menu runs the add-on you have installed, with stand-ins for its desktop
+  windows.
 
-数据目录（全平台）：`~/.local/share/anki-tui/`（设了 `$XDG_DATA_HOME` 则为 `$XDG_DATA_HOME/anki-tui`）
+| File | |
+|---|---|
+| `src/main.rs`, `src/ui/mod.rs` | Start-up, main loop |
+| `src/ui/decks.rs`, `study.rs`, `face.rs` | Decks, reviews, drawing of the card |
+| `src/ui/window.rs` | The separate windows |
+| `src/ui/editor.rs`, `rich.rs`, `clipboard.rs` | Editor, formatted text, clipboard |
+| `src/ui/browser.rs`, `widgets.rs` | Browser; menus and forms |
+| `src/media_view.rs` | Pictures and audio |
+| `src/anki_backend.rs` | Connection to the Python process |
+| `scripts/anki_backend.py`, `anki_windows.py` | The Python process |
+| `packaging/`, `install.sh` | Launcher, settings, menu entry, installer |
 
-- `anki/collection.anki2` —— 官方模式下的权威集合
-- `anki/collection.media/` —— 媒体文件
-- `anki/collection.media.db2` —— 官方媒体索引
-- `collection.db` —— 独立 `rs-fsrs` 退回方案，仅在官方模式初始化前使用
+The Python scripts are compiled into the program: at run time only the `anki` library is needed.
 
-官方模式一旦初始化，如果 Python 的 `anki` 包缺失，程序会拒绝退回 `collection.db`。展示或修改另一份集合，等于静默偏离 Desktop 的数据。
+## Limits
 
-## 快捷键
+- Card CSS is not a web page in a terminal: fonts, sizes, animations and JavaScript are not shown.
+  Formulas appear as source text.
+- Cloze-by-cloze reveal and the moving card work with any note type; the finest layout was made
+  for cards with one main text and an extra field.
+- No image occlusion editor. No AnkiConnect while anki-tui is open.
+- FSRS Helper's automatic actions (after a sync, after each review) and its statistics are not run.
+- `Ctrl+Shift+C` belongs to Konsole, so cloze is `Alt+C`.
+- Undo history does not pass between Anki and anki-tui.
 
-应用内按 `?` 看完整帮助。
+## Troubleshooting
 
-| 界面 | 按键 |
-|--------|------|
-| 牌组列表 | `Enter` 学习 · `a` 新增 · `b` 浏览 · `y` 同步 · `s` 统计 · `o` 选项 · `n`/`r`/`d` 牌组增删改 · `q` 退出 |
-| 学习 | `Space` 显示答案 · `1`–`4` 评分 · `m` 重听音频 · `Esc` 返回 |
-| 新增/编辑 | `Tab` 切字段 · 编辑时 `Enter` 换行 · `Ctrl+o`/`Alt+o` 插图（yazi） · `Ctrl+s` 保存 · `Shift+D` 删除 · 新增时 `Enter` 保存 · `Esc` 取消 |
-| 浏览 | `/` 搜索 · `Enter` 编辑 · `s` 挂起 |
+| Problem | |
+|---|---|
+| *“Anki è aperto…”* | Anki is using the collection: close it. If it is already closed, look for a window of anki-tui still open |
+| `No module named 'anki'` | `./install.sh --venv VERSION`, then set `ANKI_TUI_PYTHON="$HOME/.local/lib/anki-tui/venv/bin/python3"` in `config.sh` if the file already existed |
+| Pictures are made of blocks | Your terminal shows no pictures. Konsole, Kitty and WezTerm do. Inside `tmux` they do not work, and the start takes about three seconds: wait for the deck list before pressing keys |
+| Pictures are blurred on a scaled screen | Start it with `anki-tui --window` |
+| Paste brings nothing from other programs | Install PyQt6 for the Python in `ANKI_TUI_PYTHON` |
+| No FSRS tools | Install FSRS Helper in Anki, or set `ANKI_TUI_FSRS` to its folder |
 
-## AnkiWeb 同步
+## Development
 
-在牌组浏览界面按 `y`。
+```sh
+cargo test
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
 
-| 按键 | 动作 |
-|-----|------|
-| F1 | 官方 Anki 同步登录，然后同步已初始化的集合 |
-| **F5** | **常规双向同步**（集合 + 媒体） |
-| **F6** | 仅媒体 |
-| F2 | 完整下载 —— 替换本地集合，然后同步媒体 |
-| F3 | 完整上传 —— 替换 AnkiWeb 集合，然后同步媒体 |
-| F4 | 退出登录 |
+Never try things on your own cards. Copy the profile and point to the copy:
 
-Anki 目前只提供账号 / 密码的同步认证，没有浏览器 OAuth 接管。密码发给官方登录端点，本地只保存返回的 host key。
+```sh
+cp -r ~/.local/share/Anki2/Name /tmp/anki-test
+ANKI_TUI_PROFILE=/tmp/anki-test cargo run --release
+```
 
-### 从旧版 anki-tui 安全迁移
+## Credits and licence
 
-旧版本会把同步过的笔记压成两个字段。**不要**带着旧的影子集合按 F3。
+- [kenis1108/anki-tui](https://github.com/kenis1108/anki-tui): the original program.
+- [Anki](https://github.com/ankitects/anki), by Ankitects and contributors, does the real work. This project
+  is not affiliated with Anki. The `anki` library is a separate dependency under its own licence (AGPL-3.0-or-later).
+- [FSRS Helper](https://github.com/open-spaced-repetition/fsrs4anki-helper): used if installed, not
+  included.
 
-1. 先打开 Anki Desktop，确认笔记和模板都还正常。
-2. 在 Desktop 里做一次单向 **上传到 AnkiWeb**，让确认无误的 Desktop 集合成为权威。
-3. 启动这个版本，按 `y`，再用 `F1` 登录。
-4. 按 `F2`，用一份干净的官方下载替掉旧的 TUI 影子集合。
-
-只有成功打开的完整下载才会创建 `anki/.official-backend-v1` 标记。标记不存在时，自动同步和 F3 都会被封。检测到无标记的旧影子集合时，应用仍能进到牌组界面，但会封住数据操作，直到按 `y` 完成一次 F2 下载——避免误改那份无关的退回集合。
-
-### 工作原理
-
-- 应用数据目录下（`…/anki-tui/anki/`）存一份影子 `collection.anki2`，由 Anki 官方后端直接打开。
-- 牌组操作、浏览、笔记编辑、调度、复习历史都改这份集合，中间没有有损导入导出。
-- 登录后，已初始化的官方集合会在启动时和正常退出前自动同步。退出时的同步会实时显示集合 / 媒体进度，完成后关闭 TUI。
-- **F5** 调的是与 Anki Desktop 相同的常规集合同步 API，后面接官方媒体同步。
-- 同步动作在后台跑，进度和失败原因仍能看到。
-- 如果 Anki 要求单向同步，F5 会提示改选 F2/F3，而不是自己猜方向。
-- 媒体文件在 `…/anki-tui/anki/collection.media/`，索引是同目录的 `collection.media.db2`。
-
-### 显示上限
-
-调度、存储和展开后的卡片模板全走官方后端。学习界面会保留模板顺序、真彩色文本 / 背景、对齐、粗体 / 斜体 / 下划线 / 删除线、分隔线、多图、成组音频按钮。但终端终究做不了只属于浏览器的细节：精确字体与像素尺寸、圆角、CSS 动画、MathJax、任意卡片 JavaScript。
+The original project declares the **MIT** licence in `Cargo.toml` and has no separate licence file. The
+changes made here are offered under the same licence.

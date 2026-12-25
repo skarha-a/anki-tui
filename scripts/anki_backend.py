@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """JSON bridge to Anki's official Python/Rust backend.
 
-The Rust TUI starts this helper for one operation at a time, so the official
-collection lock is never held while the terminal is waiting for input.
+The Rust side joins this file with anki_windows.py and calls main().
 """
 
 from __future__ import annotations
@@ -57,7 +56,7 @@ def card_state(card) -> str:
 
 
 def card_due(col: Collection, card) -> str:
-    if int(card.queue) in (1, 3, 4) and int(card.due) > 1_000_000_000:
+    if int(card.due) > 1_000_000_000:  # seconds, also when suspended while learning
         return utc(card.due)
     if int(card.type) in (2, 3):
         return utc(time.time() + (int(card.due) - int(col.sched.today)) * 86400)
@@ -404,6 +403,234 @@ def terminal_document(value: str, css: str, card_ord: int) -> dict:
     return parser.document()
 
 
+class FaceParser(HTMLParser):
+    """Card HTML -> blocks for the study screen, with every cloze numbered so the
+    TUI can reveal them one at a time (like the ClozeAdv template script)."""
+
+    LINE_TAGS = TerminalCardParser.BLOCK_TAGS | {"details", "summary", "dl", "dt", "dd", "figure"}
+    VOID = {"img", "br", "hr", "meta", "link", "input", "wbr", "col", "source"}
+    HIDDEN_IDS = {"ruin_temp_src", "controls"}
+    HIDDEN_CLASSES = {"prettify-deck", "prettify-tags", "prettify-divider", "dummy-placeholder", "dummy-btn"}
+
+    def __init__(self, sections: bool):
+        super().__init__(convert_charrefs=True)
+        self.sections = sections
+        self.out: dict[str, list] = {"front": [], "extra": []}
+        self.sink = None if sections else self.out["front"]
+        self.stack: list[dict] = []
+        self.runs: list[dict] = []
+        self.style: dict = {}
+        self.cloze = -1
+        self.clozes = 0
+        self.skip = 0
+        # Tags cut short by a cloze that ends inside them ("<div>..}}</div>").
+        self.cut: list[str] = []
+
+    def newline(self, force: bool = False) -> None:
+        runs, self.runs = self.runs, []
+        if self.sink is None:
+            return
+        if runs:
+            runs[-1]["text"] = runs[-1]["text"].rstrip(" ")
+            runs = [run for run in runs if run["text"]]
+        if runs:
+            self.sink.append({"kind": "text", "runs": runs})
+        elif force and self.sink and self.sink[-1]["kind"] != "image":
+            self.sink.append({"kind": "blank", "cloze": self.cloze})
+
+    def handle_starttag(self, tag, attrs_list):
+        attrs = {name: value or "" for name, value in attrs_list}
+        classes = set(attrs.get("class", "").split())
+        if tag in self.VOID:
+            if self.skip:
+                return
+            if tag == "br":
+                self.newline(force=True)
+            elif tag == "img" and attrs.get("src"):
+                self.newline()
+                if self.sink is not None:
+                    self.sink.append({"kind": "image", "source": attrs["src"], "cloze": self.cloze})
+            elif tag == "hr":
+                self.newline()
+                if self.sink is not None:
+                    self.sink.append({"kind": "separator"})
+            return
+        css = css_declarations(attrs.get("style", ""))
+        hidden = (
+            tag in ("script", "style", "title", "button", "head")
+            or attrs.get("id") in self.HIDDEN_IDS
+            or bool(classes & self.HIDDEN_CLASSES)
+            or css.get("display") == "none"
+        )
+        frame = {"tag": tag, "style": self.style, "sink": self.sink, "cloze": self.cloze,
+                 "hidden": hidden, "columns": None}
+        self.stack.append(frame)
+        if hidden:
+            self.skip += 1
+            return
+        if self.skip:
+            return
+        if tag in self.LINE_TAGS:
+            self.newline()
+        if self.sections and "prettify-field--front" in classes:
+            self.sink = self.out["front"]
+        elif self.sections and "prettify-field--back" in classes:
+            self.sink = self.out["extra"]
+        elif self.sink is not None and "container" in classes:
+            block = {"kind": "columns", "columns": []}
+            self.sink.append(block)
+            frame["columns"] = block["columns"]
+        elif self.sink is not None and classes & {"column", "image-column"}:
+            parent = next((f["columns"] for f in reversed(self.stack[:-1]) if f["columns"] is not None), None)
+            if parent is not None:
+                column = {"image": "image-column" in classes, "blocks": []}
+                parent.append(column)
+                self.sink = column["blocks"]
+                frame["in_column"] = True
+        if tag == "span" and "cloze" in classes and self.cloze < 0:
+            self.cloze = self.clozes
+            self.clozes += 1
+        style = dict(self.style)
+        if tag in ("b", "strong", "th", "h1", "h2", "h3", "h4", "summary"):
+            style["bold"] = True
+        if tag in ("i", "em"):
+            style["italic"] = True
+        if tag == "u":
+            style["underline"] = True
+        if tag == "font" and attrs.get("color"):
+            style["color"] = attrs["color"]
+        for key, name in (("color", "color"), ("background-color", "background")):
+            if css.get(key):
+                style[name] = css[key]
+        weight = css.get("font-weight", "")
+        if weight:
+            style["bold"] = weight in ("bold", "bolder") or (weight.isdigit() and int(weight) >= 600)
+        if css.get("font-style"):
+            style["italic"] = css["font-style"] == "italic"
+        if "underline" in css.get("text-decoration", ""):
+            style["underline"] = True
+        self.style = style
+        if tag == "li" and not any(f.get("in_column") for f in self.stack):
+            self.append("\u2022 ")
+        elif tag in ("td", "th") and self.runs:
+            self.append(" \u2502 ")
+
+    # Cells stay on their row's line.
+    LINE_TAGS = LINE_TAGS - {"td"}
+
+    def handle_startendtag(self, tag, attrs_list):
+        self.handle_starttag(tag, attrs_list)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        # Like a browser: close up to the matching tag, ignore stray end tags.
+        if tag in self.cut:
+            self.cut.remove(tag)
+            return
+        if not any(frame["tag"] == tag for frame in self.stack):
+            return
+        while self.stack:
+            frame = self.stack.pop()
+            if tag == "span" and frame["tag"] != tag:
+                self.cut.append(frame["tag"])
+            if frame["hidden"]:
+                self.skip -= 1
+            elif not self.skip:
+                if frame["tag"] in self.LINE_TAGS or frame["sink"] is not self.sink:
+                    self.newline()
+                self.style, self.sink, self.cloze = frame["style"], frame["sink"], frame["cloze"]
+            if frame["tag"] == tag:
+                break
+
+    def handle_data(self, data):
+        if not self.skip and self.sink is not None:
+            self.append(re.sub(r"\[sound:[^]]+\]", "", data))
+
+    def append(self, value: str) -> None:
+        if self.sink is None:
+            return
+        value = re.sub(r"[ \t\r\n]+", " ", value).replace("\xa0", " ").replace("\u2068", "").replace("\u2069", "")
+        if not self.runs or self.runs[-1]["text"].endswith(" "):
+            value = value.lstrip(" ")
+        if not value:
+            return
+        self.runs.append({
+            "text": value,
+            "color": self.style.get("color", ""),
+            "background": self.style.get("background", ""),
+            "bold": bool(self.style.get("bold")),
+            "italic": bool(self.style.get("italic")),
+            "underline": bool(self.style.get("underline")),
+            "cloze": self.cloze,
+        })
+
+    def finish(self) -> dict:
+        self.close()
+        self.newline()
+        for blocks in self.out.values():
+            while blocks and blocks[-1]["kind"] == "blank":
+                blocks.pop()
+            while blocks and blocks[0]["kind"] == "blank":
+                blocks.pop(0)
+        return self.out
+
+
+def parse_face(value: str, sections: bool) -> tuple[dict, int]:
+    parser = FaceParser(sections)
+    parser.feed(value)
+    return parser.finish(), parser.clozes
+
+
+def card_face(question: str, answer: str, tags: list[str]) -> dict:
+    out, clozes = parse_face(answer, True)
+    front, extra, answer_front = out["front"], out["extra"], []
+    if not front:
+        # Other templates: whole question first, then the whole answer.
+        front = parse_face(question, False)[0]["front"]
+        answer_front, clozes = parse_face(answer, False)[0]["front"], 0
+    return {
+        "front": front,
+        "answer_front": answer_front,
+        "extra": extra,
+        "clozes": clozes,
+        "tags": [tag.split("::")[-1] for tag in tags],
+    }
+
+
+def limit_today(col: Collection, deck: dict) -> int:
+    today = deck.get("newLimitToday")
+    if today and today.get("today") == col.sched.today:
+        return today["limit"]
+    if deck.get("newLimit") is not None:
+        return deck["newLimit"]
+    return col.decks.config_dict_for_deck_id(deck["id"])["new"]["perDay"]
+
+
+def new_limit(col: Collection, step: int) -> str:
+    """New-card limit of the current deck, for today only: permanent limits and the preset
+    shared with other decks stay as they are. Subdecks follow, because their own limit
+    (often 0) also applies; the total stays capped by the current deck."""
+    deck = col.decks.current()
+    if deck.get("dyn"):
+        return "Mazzo filtrato: nessun limite di nuove carte"
+    old = limit_today(col, deck)
+    value = max(0, old + step)
+    undo = col.add_custom_undo_entry("limite nuove carte di oggi")
+    for deck_id in col.decks.deck_and_child_ids(deck["id"]):
+        item = col.decks.get(deck_id)
+        if item.get("dyn"):
+            continue
+        limit = limit_today(col, item)
+        # Going down, only the subdecks that had followed on the way up.
+        followed = limit == old and (item.get("newLimitToday") or {}).get("today") == col.sched.today
+        if item["id"] == deck["id"] or limit < value or (step < 0 and followed):
+            item["newLimitToday"] = {"limit": value, "today": col.sched.today}
+            col.decks.update_dict(item)
+    col.merge_undo_entries(undo)
+    return f"Nuove carte oggi: {value} · {deck['name'].split('::')[-1]}"
+
+
 def plain_text(value: str) -> str:
     value = re.sub(r"(?is)<style\b[^>]*>.*?</style>", "", value)
     value = re.sub(r"(?i)<(?:br|hr)\s*/?>", "\n", value)
@@ -414,7 +641,7 @@ def plain_text(value: str) -> str:
     return " ".join(value.split())
 
 
-def flatten_decks(node, out: list[dict]) -> None:
+def flatten_decks(node, out: list[dict], current: int = 0) -> None:
     for child in node.children:
         out.append(
             {
@@ -425,9 +652,13 @@ def flatten_decks(node, out: list[dict]) -> None:
                 "review": int(child.review_count),
                 "total": int(child.total_including_children),
                 "level": max(int(child.level) - 1, 0),
+                "collapsed": bool(child.collapsed and child.children),
+                "has_children": bool(child.children),
+                "current": int(child.deck_id) == current,
             }
         )
-        flatten_decks(child, out)
+        if not child.collapsed:
+            flatten_decks(child, out, current)
 
 
 def deck_options(col: Collection, deck_id: int) -> tuple[int, int]:
@@ -436,7 +667,8 @@ def deck_options(col: Collection, deck_id: int) -> tuple[int, int]:
 
 
 def study_queue(col: Collection, deck_id: int, limit: int) -> list[dict]:
-    col.decks.select(deck_id)
+    if int(col.decks.get_current_id()) != deck_id:
+        col.decks.select(deck_id)
     queued = col.sched.get_queued_cards(fetch_limit=limit)
     cards = []
     for item in queued.cards:
@@ -457,6 +689,9 @@ def study_queue(col: Collection, deck_id: int, limit: int) -> list[dict]:
                 "answer_includes_question": True,
                 "front_document": terminal_document(question, css, int(card.ord)),
                 "back_document": terminal_document(answer, css, int(card.ord)),
+                "face": card_face(question, answer, list(card.note().tags)),
+                "counts": [int(queued.new_count), int(queued.learning_count), int(queued.review_count)],
+                "queue_kind": int(item.queue),
                 "scheduling_states_hex": item.states.SerializeToString().hex(),
                 "fields": note_fields(card.note()),
             }
@@ -464,19 +699,47 @@ def study_queue(col: Collection, deck_id: int, limit: int) -> list[dict]:
     return cards
 
 
+def face_text(blocks: list[dict], covered: bool) -> str:
+    """Readable text of a card face, one line per paragraph."""
+    lines = []
+    for block in blocks:
+        if block["kind"] == "columns":
+            lines += [face_text(column["blocks"], covered) for column in block["columns"]]
+        elif block["kind"] == "image":
+            lines.append("[immagine]")
+        elif block["kind"] == "text":
+            text, hidden = "", False
+            for run in block["runs"]:
+                if covered and run.get("cloze", -1) >= 0:
+                    text += "" if hidden else "[...]"
+                    hidden = True
+                else:
+                    text, hidden = text + run["text"], False
+            lines.append(text.strip())
+    return "\n".join(line for line in lines if line)
+
+
 def browse(col: Collection, query: str, limit: int) -> list[dict]:
     rows = []
     for card_id in list(col.find_cards(query, order=True))[:limit]:
         card = col.get_card(card_id)
         note = card.note()
-        question, answer, _css = rendered_sides(card)
+        output = card.render_output()
+        face = card_face(output.question_text, output.answer_text, [])
         rows.append(
             {
                 "card_id": int(card.id),
                 "note_id": int(card.nid),
                 "deck_name": col.decks.name(card.did),
-                "front": plain_text(question),
-                "back": plain_text(answer),
+                "front": face_text(face["front"], True),
+                "back": "\n\n".join(
+                    text
+                    for text in (
+                        face_text(face["answer_front"] or face["front"], False),
+                        face_text(face["extra"], False),
+                    )
+                    if text
+                ),
                 "tags": note.string_tags().strip(),
                 "state": card_state(card),
                 "due": card_due(col, card),
@@ -495,7 +758,7 @@ def due_label(col: Collection, card) -> str:
         return "Suspended"
     if int(card.type) == 0:
         return f"New #{int(card.due)}"
-    if int(card.queue) in (1, 3, 4) and int(card.due) > 1_000_000_000:
+    if int(card.due) > 1_000_000_000:
         return datetime.fromtimestamp(card.due).strftime("%Y-%m-%d %H:%M")
     day = datetime.now().astimezone().date() + timedelta(
         days=int(card.due) - int(col.sched.today)
@@ -658,7 +921,7 @@ def run_action(col: Collection, action: str, args: dict):
         return col.media.write_data(args["filename"], bytes.fromhex(args["data_hex"]))
     if action == "deck_tree":
         out: list[dict] = []
-        flatten_decks(col.sched.deck_due_tree(), out)
+        flatten_decks(col.sched.deck_due_tree(), out, int(col.decks.get_current_id()))
         return out
     if action == "get_deck":
         deck_id = int(args["deck_id"])
@@ -694,6 +957,14 @@ def run_action(col: Collection, action: str, args: dict):
             note.fields[0] = args["front"].strip()
         if len(note.fields) > 1:
             note.fields[1] = args["back"].strip()
+        note.set_tags_from_str(args.get("tags", ""))
+        col.add_note(note, int(args["deck_id"]))
+        return int(note.id)
+    if action == "add_full":
+        note = col.new_note(col.models.get(int(args["notetype"])))
+        if len(note.fields) != len(args["fields"]):
+            raise ValueError("note field count changed")
+        note.fields = list(args["fields"])
         note.set_tags_from_str(args.get("tags", ""))
         col.add_note(note, int(args["deck_id"]))
         return int(note.id)
@@ -758,6 +1029,27 @@ def run_action(col: Collection, action: str, args: dict):
         answer.milliseconds_taken = max(0, int(args.get("milliseconds_taken", 0)))
         col.sched.answer_card(answer)
         return study_queue(col, int(args["deck_id"]), int(args.get("limit", 50)))
+    if action == "undo":
+        try:
+            return {"message": f"Annullato: {col.undo().operation}"}
+        except Exception as error:
+            if type(error).__name__ == "UndoEmpty":
+                return {"message": "Niente da annullare"}
+            raise
+    if action == "new_limit":
+        return {"message": new_limit(col, int(args["step"]))}
+    if action == "set_collapsed":
+        from anki.decks import DeckCollapseScope
+
+        deck = col.decks.get(int(args["deck_id"]))
+        if bool(deck["collapsed"]) != bool(args["collapsed"]):
+            col.decks.set_collapsed(
+                int(args["deck_id"]), bool(args["collapsed"]), DeckCollapseScope.REVIEWER
+            )
+        return None
+    if action == "select_deck":
+        col.decks.select(int(args["deck_id"]))
+        return None
     if action == "browse":
         return browse(col, args.get("query", ""), int(args["limit"]))
     if action == "stats":
@@ -766,6 +1058,9 @@ def run_action(col: Collection, action: str, args: dict):
         return normal_sync_with_collection(col, args)
     if action == "media_sync":
         return media_sync_with_collection(col, sync_auth(args))
+    window_action = globals().get("WINDOW_ACTIONS", {}).get(action)
+    if window_action:
+        return window_action(col, args)
     raise ValueError(f"unknown action: {action}")
 
 
@@ -844,6 +1139,9 @@ def full_sync(path: str, action: str, args: dict):
 
 
 def main() -> None:
+    if len(sys.argv) > 3 and sys.argv[1] == "serve":
+        serve(sys.argv[2], sys.argv[3])
+        return
     request = json.load(sys.stdin)
     path = str(Path(request["collection"]).expanduser())
     action = request["action"]
@@ -870,6 +1168,3 @@ def main() -> None:
     json.dump(response, protocol_out, ensure_ascii=False)
     protocol_out.write("\n")
 
-
-if __name__ == "__main__":
-    main()

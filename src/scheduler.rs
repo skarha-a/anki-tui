@@ -66,21 +66,3 @@ fn format_interval(card: &FsrsCard) -> String {
         }
     }
 }
-
-pub fn rating_label(rating: Rating) -> &'static str {
-    match rating {
-        Rating::Again => "Again",
-        Rating::Hard => "Hard",
-        Rating::Good => "Good",
-        Rating::Easy => "Easy",
-    }
-}
-
-pub fn rating_key(rating: Rating) -> char {
-    match rating {
-        Rating::Again => '1',
-        Rating::Hard => '2',
-        Rating::Good => '3',
-        Rating::Easy => '4',
-    }
-}
