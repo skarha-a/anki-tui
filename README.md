@@ -19,6 +19,7 @@ base: official scheduler, deck list, reviews, statistics and AnkiWeb sync. Its o
 
 ## Contents
 
+[What it looks like](#what-it-looks-like) ·
 [What this fork changes](#what-this-fork-changes) ·
 [Install](#install) ·
 [Settings](#settings) ·
@@ -28,6 +29,33 @@ base: official scheduler, deck list, reviews, statistics and AnkiWeb sync. Its o
 [Troubleshooting](#troubleshooting) ·
 [Development](#development) ·
 [Credits and licence](#credits-and-licence)
+
+## What it looks like
+
+These are real screenshots, taken with a small invented collection. Font, colours and transparency come from the
+terminal's profile, so on your computer it takes the look of your own terminal. Click a picture to see it larger.
+
+**Decks**, with today's cards and the review heatmap:
+
+![Deck list with new, learning and review counts, and the review heatmap below it](docs/screenshots/decks.webp)
+
+**Study.** Only the card is on screen. Clozes open one at a time, then come the four answers with their intervals:
+
+| Question | Answer |
+|---|---|
+| ![A cloze card with a picture and one gap still covered](docs/screenshots/question.webp) | ![The same card with the answer, the extra field, the tags and Again, Hard, Good, Easy](docs/screenshots/answer.webp) |
+
+**Editor.** Press `e` while studying: the note opens in a second window, here placed beside the first by a tiling window manager:
+
+![On the left the card being studied, on the right the editor with formatting bar, fields, picture and tags](docs/screenshots/editor.webp)
+
+**Browser.** Search, sidebar, sortable columns and the note ready to edit:
+
+![Browser with menus, sidebar, list of cards and editor of the selected note](docs/screenshots/browser.webp)
+
+**FSRS menu**, inside the browser:
+
+![The FSRS menu open, with easy days, reschedule, break, postpone and advance](docs/screenshots/fsrs.webp)
 
 ## What this fork changes
 
