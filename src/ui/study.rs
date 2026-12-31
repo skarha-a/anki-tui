@@ -8,9 +8,12 @@ use ratatui::{
     Frame,
 };
 use rs_fsrs::Rating;
+use serde_json::json;
 use std::time::Instant;
 
-use super::{App, Screen};
+use super::widgets::{Entry, Menu, Page, Popup};
+use super::{App, Modal, Screen};
+use crate::anki_backend::request;
 use crate::media_view::{parse_card_text, NF_PLAY};
 
 /// Ignore a second press this soon after flipping (key repeat, joystick bounce).
@@ -19,10 +22,8 @@ const FLIP_GUARD_MS: u128 = 250;
 pub fn handle_mouse(app: &mut App, event: MouseEvent, screen: Rect) {
     let click = matches!(event.kind, MouseEventKind::Down(MouseButton::Left));
     match event.kind {
-        MouseEventKind::ScrollUp => app.face.scroll = app.face.scroll.saturating_sub(3),
-        MouseEventKind::ScrollDown => {
-            app.face.scroll = (app.face.scroll + 3).min(app.face.overflow);
-        }
+        MouseEventKind::ScrollUp => app.face.scroll_up(),
+        MouseEventKind::ScrollDown => app.face.scroll_down(),
         MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
             let mouse = Position::new(event.column, event.row);
             app.repaint |= app.media.hover(mouse, click, screen);
@@ -56,8 +57,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Left if !app.answer_shown => {
             app.face.revealed = app.face.revealed.saturating_sub(1);
         }
-        KeyCode::Up => app.face.scroll = app.face.scroll.saturating_sub(3),
-        KeyCode::Down => app.face.scroll = (app.face.scroll + 3).min(app.face.overflow),
+        KeyCode::Up => app.face.scroll_up(),
+        KeyCode::Down => app.face.scroll_down(),
         KeyCode::Char(' ') | KeyCode::Enter if !app.answer_shown => flip(app),
         KeyCode::Char(' ') | KeyCode::Enter => rate(app, Rating::Good)?,
         KeyCode::Char('1') => rate(app, Rating::Again)?,
@@ -96,8 +97,112 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             let card = app.study_queue.get(app.study_index).map(|c| c.card.id);
             open_browser(app, card)?;
         }
+        _ if !app.store.uses_official_backend() => {}
+        // Anki's own keys, plus letters that every keyboard has.
+        KeyCode::Char('s') | KeyCode::Char('@') => put_away(app, "suspend", false)?,
+        KeyCode::Char('!') => put_away(app, "suspend", true)?,
+        KeyCode::Char('-') => put_away(app, "bury", false)?,
+        KeyCode::Char('=') => put_away(app, "bury", true)?,
+        KeyCode::Char('*') => {
+            app.status = operation(app, "mark", false, &[])?;
+            let index = app.study_index;
+            if let Some(card) = app.study_queue.get_mut(index) {
+                card.marked = !card.marked;
+            }
+        }
+        KeyCode::Char('f') => {
+            let flag = app.study_queue.get(app.study_index).map_or(0, |c| c.flag);
+            app.popup = Popup::Menu(flag_menu(flag));
+            app.modal = Modal::Popup;
+        }
+        KeyCode::Char('i') => {
+            let Some(card) = app.study_queue.get(app.study_index) else {
+                return Ok(());
+            };
+            app.popup = Popup::Page(Page {
+                title: tr!("Informazioni sulla carta", "Card info").into(),
+                lines: request("card_info", json!({ "card_id": card.card.id }))?,
+                scroll: 0,
+            });
+            app.modal = Modal::Popup;
+        }
+        KeyCode::Delete => {
+            app.edit_card_id = app.study_queue.get(app.study_index).map(|c| c.card.id);
+            app.edit_return = Screen::Study;
+            app.modal = Modal::ConfirmDeleteCard;
+        }
         _ => {}
     }
+    Ok(())
+}
+
+/// Colours of Anki's flags, from 1.
+const FLAGS: [Color; 7] = [
+    Color::Rgb(0xd6, 0x60, 0x6e),
+    Color::Rgb(0xd6, 0x8d, 0x4e),
+    Color::Rgb(0x96, 0xb0, 0x8a),
+    Color::Rgb(0x6f, 0x94, 0xc4),
+    Color::Rgb(0xd2, 0x86, 0xb4),
+    Color::Rgb(0x6a, 0xb0, 0xa8),
+    Color::Rgb(0xa1, 0x84, 0xc9),
+];
+
+fn flag_menu(current: usize) -> Menu {
+    let names = [
+        tr!("Rossa", "Red"),
+        tr!("Arancione", "Orange"),
+        tr!("Verde", "Green"),
+        tr!("Blu", "Blue"),
+        tr!("Rosa", "Pink"),
+        tr!("Turchese", "Turquoise"),
+        tr!("Viola", "Purple"),
+    ];
+    let entries = names.iter().enumerate().map(|(i, name)| {
+        let hint = if i + 1 == current {
+            tr!("Invio la toglie", "Enter removes it")
+        } else {
+            ""
+        };
+        Entry::new(*name, hint, format!("flag:{}", i + 1))
+    });
+    Menu::new(tr!("Bandierina", "Flag"), entries.collect())
+        .select(&format!("flag:{}", current.max(1)))
+}
+
+/// The same flag again removes it, as in Anki.
+pub fn set_flag(app: &mut App, flag: usize) -> Result<()> {
+    app.status = operation(app, "flag", false, &[flag.to_string()])?;
+    let index = app.study_index;
+    if let Some(card) = app.study_queue.get_mut(index) {
+        card.flag = if card.flag == flag { 0 } else { flag };
+    }
+    Ok(())
+}
+
+/// A command of the browser on this card, or on all the cards of its note.
+fn operation(app: &App, op: &str, note: bool, values: &[String]) -> Result<String> {
+    let Some(card) = app.study_queue.get(app.study_index) else {
+        return Ok(String::new());
+    };
+    let (id, nid) = (card.card.id, card.card.note_id);
+    let args = if note {
+        json!({ "op": op, "ids": [nid], "notes": true, "current": nid, "values": values })
+    } else {
+        json!({ "op": op, "ids": [id], "current": id, "values": values })
+    };
+    request("operation", args)
+}
+
+/// Suspend or bury, then the next card.
+fn put_away(app: &mut App, op: &str, note: bool) -> Result<()> {
+    if app.study_queue.get(app.study_index).is_none() {
+        return Ok(());
+    }
+    let message = operation(app, op, note, &[])?;
+    app.media.stop_audio();
+    app.last_rating = None;
+    reload(app)?;
+    app.status = trf!("{message} · Ctrl+z annulla", "{message} · Ctrl+z undoes");
     Ok(())
 }
 
@@ -315,6 +420,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     app.media.prepare_face(
         (card.card.id, app.answer_shown),
         &face::sources(&content),
+        face::is_atlas(&content),
         if app.answer_shown {
             &card.back
         } else {
@@ -410,6 +516,12 @@ fn draw_bar(frame: &mut Frame, area: Rect, app: &App, card: &crate::models::Stud
     }
     if app.face.overflow > 0 {
         spans.push(Span::styled("   ↑↓", fg(FAINT)));
+    }
+    if let Some(color) = card.flag.checked_sub(1).and_then(|i| FLAGS.get(i)) {
+        spans.push(Span::styled("   ⚑", fg(*color)));
+    }
+    if card.marked {
+        spans.push(Span::styled("   ★", fg(RATINGS[1].2)));
     }
     let place = app.face.bar;
     let row =

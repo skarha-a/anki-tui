@@ -541,6 +541,8 @@ impl Store {
                 deck_name: row.get(17)?,
                 answer_intervals: Vec::new(),
                 answer_includes_question: false,
+                flag: 0,
+                marked: false,
                 front_document: None,
                 back_document: None,
                 scheduling_states_hex: String::new(),

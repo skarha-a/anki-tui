@@ -712,6 +712,8 @@ def study_queue(col: Collection, deck_id: int, limit: int) -> list[dict]:
                 "queue_kind": int(item.queue),
                 "scheduling_states_hex": item.states.SerializeToString().hex(),
                 "fields": note_fields(card.note()),
+                "flag": int(card.user_flag()),
+                "marked": card.note().has_tag("marked"),
             }
         )
     return cards
@@ -1044,7 +1046,8 @@ def run_action(col: Collection, action: str, args: dict):
         ]
         card.start_timer()
         answer = col.sched.build_answer(card=card, states=states, rating=rating)
-        answer.milliseconds_taken = max(0, int(args.get("milliseconds_taken", 0)))
+        # The longest time that counts is an option of the preset.
+        answer.milliseconds_taken = min(max(0, int(args.get("milliseconds_taken", 0))), card.time_limit())
         col.sched.answer_card(answer)
         return study_queue(col, int(args["deck_id"]), int(args.get("limit", 50)))
     if action == "undo":

@@ -10,6 +10,8 @@ export ANKI_TUI_PROFILE ANKI_TUI_PYTHON ANKI_TUI_IMG ANKI_TUI_SOUNDS ANKI_TUI_CO
 [ -n "$ANKI_TUI_COLORS" ] || unset ANKI_TUI_COLORS
 # FSRS Helper add-on, when Anki has it (set it to an empty value to turn the menu off).
 export ANKI_TUI_FSRS="${ANKI_TUI_FSRS-${ANKI_TUI_PROFILE%/*}/addons21/759844606}"
+# AnkiConnect add-on: its port answers while anki-tui is open too (empty = off).
+export ANKI_TUI_CONNECT="${ANKI_TUI_CONNECT-${ANKI_TUI_PROFILE%/*}/addons21/2055492159}"
 export ANKI_TUI_STATS="${ANKI_TUI_STATS-}"
 bin="${ANKI_TUI_BIN:-$HOME/.local/lib/anki-tui/anki-tui}"
 

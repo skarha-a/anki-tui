@@ -8,10 +8,12 @@ pub(crate) mod edit;
 mod editor;
 mod face;
 mod options;
+mod preset;
 mod rich;
 mod stats;
 pub(crate) mod study;
 mod sync;
+mod tools;
 mod widgets;
 pub(crate) mod window;
 
@@ -44,6 +46,8 @@ pub enum Screen {
     Stats,
     EditNote,
     DeckOptions,
+    /// All the options of a deck; `DeckOptions` is for when Anki's library is missing.
+    Preset,
     Sync,
 }
 
@@ -62,7 +66,8 @@ pub enum Modal {
     ConfirmDeleteDeck,
     ConfirmDeleteCard,
     Help,
-    Settings,
+    /// Whatever is in `App::popup`.
+    Popup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +89,14 @@ pub struct App {
     pub should_quit: bool,
     pub screen: Screen,
     pub modal: Modal,
-    pub settings: widgets::Menu,
+    pub popup: widgets::Popup,
+    pub options: Option<preset::Options>,
+    /// Next step of a collection tool, with the values of its form.
+    tool: Option<(String, Vec<String>)>,
+    /// The collection was replaced: no automatic sync until the next start, as in Anki.
+    pub no_sync: bool,
+    /// Slow work, done once the screen shows what is going on. True: already shown.
+    slow: Option<(bool, fn(&mut App) -> Result<()>)>,
     pub status: String,
     pub decks: Vec<DeckCounts>,
     pub heatmap: crate::anki_backend::Heatmap,
@@ -156,7 +168,11 @@ impl App {
             should_quit: false,
             screen: Screen::DeckBrowser,
             modal: Modal::None,
-            settings: widgets::language_menu(),
+            popup: widgets::Popup::Menu(widgets::language_menu()),
+            options: None,
+            tool: None,
+            no_sync: false,
+            slow: None,
             status: String::new(),
             decks: Vec::new(),
             heatmap: Default::default(),
@@ -248,11 +264,31 @@ impl App {
 
     /// Work that does not come from a key: search text settled, changes made in other windows.
     pub fn tick(&mut self) -> Result<()> {
-        let result = browse::tick(self).and_then(|()| self.follow_changes());
+        let result = self
+            .slow_work()
+            .and_then(|()| browse::tick(self))
+            .and_then(|()| self.follow_changes());
         if let Err(error) = result {
             self.status = trf!("Errore: {error:#}", "Error: {error:#}");
         }
         Ok(())
+    }
+
+    /// Show `status`, then do the work.
+    pub fn later(&mut self, status: &str, work: fn(&mut App) -> Result<()>) {
+        self.status = status.into();
+        self.slow = Some((false, work));
+    }
+
+    fn slow_work(&mut self) -> Result<()> {
+        match self.slow.take() {
+            Some((true, work)) => work(self),
+            Some((false, work)) => {
+                self.slow = Some((true, work));
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     fn follow_changes(&mut self) -> Result<()> {
@@ -276,12 +312,31 @@ impl App {
             Screen::Browse => self.browse_focus_query,
             screen => matches!(
                 screen,
-                Screen::AddNote | Screen::EditNote | Screen::DeckOptions | Screen::Sync
+                Screen::AddNote
+                    | Screen::EditNote
+                    | Screen::DeckOptions
+                    | Screen::Preset
+                    | Screen::Sync
             ),
         }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
+        let modal = self.modal;
+        let result = self.dispatch_key(key);
+        self.after_modal(modal);
+        result
+    }
+
+    /// A panel cannot be drawn over a picture: the card is hidden while it is open.
+    fn after_modal(&mut self, before: Modal) {
+        if before != self.modal && self.screen == Screen::Study {
+            self.media.reset();
+            self.repaint = true;
+        }
+    }
+
+    fn dispatch_key(&mut self, key: KeyEvent) -> Result<()> {
         if self.sync_busy {
             if self.screen == Screen::DeckBrowser && key.code == KeyCode::Char('q') {
                 self.request_quit();
@@ -315,14 +370,28 @@ impl App {
             Screen::Stats => stats::handle_key(self, key)?,
             Screen::EditNote => edit::handle_key(self, key)?,
             Screen::DeckOptions => options::handle_key(self, key)?,
+            Screen::Preset => preset::handle_key(self, key)?,
             Screen::Sync => sync::handle_key(self, key)?,
         }
         Ok(())
     }
 
     pub fn handle_mouse(&mut self, event: MouseEvent, screen: Rect) {
-        if self.screen == Screen::Study && self.modal == Modal::None && !self.sync_busy {
-            study::handle_mouse(self, event, screen);
+        if self.sync_busy {
+            return;
+        }
+        match (self.modal, self.screen) {
+            (Modal::None, Screen::Study) => study::handle_mouse(self, event, screen),
+            (Modal::None, Screen::Preset) => preset::handle_mouse(self, event),
+            (Modal::Popup, _) => {
+                let modal = self.modal;
+                let reply = self.popup.mouse(event);
+                if let Err(error) = self.popup_reply(reply) {
+                    self.status = trf!("Errore: {error:#}", "Error: {error:#}");
+                }
+                self.after_modal(modal);
+            }
+            _ => {}
         }
     }
 
@@ -346,6 +415,8 @@ impl App {
         if self.modal != Modal::None {
             if matches!(self.modal, Modal::CreateDeck | Modal::RenameDeck) {
                 common::input_insert_text(&mut self.modal_input, text);
+            } else if self.modal == Modal::Popup {
+                self.popup.paste(text);
             }
             return Ok(());
         }
@@ -370,6 +441,7 @@ impl App {
                 common::input_insert_text(&mut self.browse_query, text);
                 self.browse_typed = Some(Instant::now());
             }
+            Screen::Preset => preset::paste(self, text),
             Screen::Sync if !self.sync_busy => {
                 let input = match self.sync_field {
                     sync::SyncField::User => &mut self.sync_user,
@@ -382,22 +454,45 @@ impl App {
         Ok(())
     }
 
+    fn popup_reply(&mut self, reply: widgets::Reply) -> Result<()> {
+        if reply == widgets::Reply::Stay {
+            return Ok(());
+        }
+        // Closed first: what follows may open another one.
+        self.modal = Modal::None;
+        match reply {
+            widgets::Reply::Picked(id) => match id.split_once(':').unwrap_or((&id, "")) {
+                ("flag", flag) => study::set_flag(self, flag.parse()?)?,
+                ("opt", command) => preset::picked(self, command)?,
+                ("tool", step) => tools::start(self, step, Vec::new()),
+                (_, code) => {
+                    crate::lang::choose(crate::lang::Choice::parse(code))?;
+                    self.status = trf!("Lingua: {}", "Language: {}", crate::lang::choice().label());
+                    self.refresh_decks()?;
+                }
+            },
+            widgets::Reply::Sent(id, values) => {
+                if let Some(command) = id.strip_prefix("opt:") {
+                    preset::sent(self, command, &values)?;
+                } else if let Some(step) = id.strip_prefix("tool:") {
+                    let step = step.to_string();
+                    tools::start(self, &step, values);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn handle_modal_key(&mut self, key: KeyEvent) -> Result<()> {
         match self.modal {
             Modal::Help => {
                 self.modal = Modal::None;
             }
-            Modal::Settings => match self.settings.key(key) {
-                widgets::Reply::Picked(id) => {
-                    self.modal = Modal::None;
-                    let code = id.trim_start_matches("language:");
-                    crate::lang::choose(crate::lang::Choice::parse(code))?;
-                    self.status = trf!("Lingua: {}", "Language: {}", crate::lang::choice().label());
-                    self.refresh_decks()?;
-                }
-                widgets::Reply::Stay => {}
-                _ => self.modal = Modal::None,
-            },
+            Modal::Popup => {
+                let reply = self.popup.key(key);
+                self.popup_reply(reply)?;
+            }
             Modal::CreateDeck | Modal::RenameDeck => match key.code {
                 KeyCode::Esc => {
                     self.modal = Modal::None;
@@ -511,6 +606,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::AddNote => (110, 22),
         Screen::Stats => (90, 14),
         Screen::DeckOptions => (80, 13),
+        Screen::Preset => (130, 48),
         _ => (100, 28),
     };
     let chunks = Layout::vertical([
@@ -525,6 +621,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::DeckBrowser => {
             app.media.reset();
             decks::draw(frame, chunks[1], app);
+        }
+        // Konsole repaints only the cells that change: without a different colour, pieces of the
+        // picture that was here would stay on screen.
+        Screen::Study if app.modal != Modal::None => {
+            frame
+                .buffer_mut()
+                .set_style(area, Style::default().fg(face::FAINT));
         }
         Screen::Study => study::draw(frame, chunks[1], app),
         Screen::Overview => decks::draw_overview(frame, chunks[1], app),
@@ -544,6 +647,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::DeckOptions => {
             app.media.reset();
             options::draw(frame, chunks[1], app);
+        }
+        Screen::Preset => {
+            app.media.reset();
+            preset::draw(frame, chunks[1], app);
         }
         Screen::Sync => {
             app.media.reset();
@@ -570,7 +677,9 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Browse => tr!("anki-tui · Cerca", "anki-tui · Browse"),
         Screen::Stats => tr!("anki-tui · Statistiche", "anki-tui · Stats"),
         Screen::EditNote => tr!("anki-tui · Modifica", "anki-tui · Edit"),
-        Screen::DeckOptions => tr!("anki-tui · Opzioni del mazzo", "anki-tui · Deck Options"),
+        Screen::DeckOptions | Screen::Preset => {
+            tr!("anki-tui · Opzioni del mazzo", "anki-tui · Deck Options")
+        }
         Screen::Sync => tr!(
             "anki-tui · Sincronizzazione con AnkiWeb",
             "anki-tui · AnkiWeb Sync"
@@ -595,7 +704,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let hints = match app.screen {
         Screen::DeckBrowser => {
-            tr!("Invio studia · Ctrl+↑/↓ nuove di oggi · a aggiungi · b cerca · y sync · , impostazioni · ? aiuto", "Enter studies · Ctrl+↑/↓ new today · a add · b browse · y sync · , settings · ? help")
+            tr!("Invio studia · Ctrl+↑/↓ nuove di oggi · a aggiungi · b cerca · y sync · c collezione · , lingua · ? aiuto", "Enter studies · Ctrl+↑/↓ new today · a add · b browse · y sync · c collection · , language · ? help")
         }
         Screen::Study | Screen::Overview => "",
         Screen::AddNote => tr!(
@@ -614,6 +723,10 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             "Tab campo · Invio salva · Esc indietro",
             "Tab field · Enter saves · Esc back"
         ),
+        Screen::Preset => tr!(
+            "↑/↓ riga · Tab sezione · ←/→ cambia · Ctrl+S salva · F1 spiegazione · F10 altro · Esc indietro",
+            "↑/↓ row · Tab section · ←/→ change · Ctrl+S saves · F1 explanation · F10 more · Esc back"
+        ),
         Screen::Sync => tr!(
             "F1 login · F5 sync · F6 media · F2/F3 completa · Esc",
             "F1 login · F5 sync · F6 media · F2/F3 full · Esc"
@@ -631,12 +744,16 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_modal(frame: &mut Frame, area: Rect, app: &mut App) {
-    if app.modal == Modal::Settings {
-        app.settings.draw(frame, area);
+    if app.modal == Modal::Popup {
+        app.popup.draw(frame, area);
         return;
     }
     let popup = match app.modal {
-        Modal::Help => common::centered(area, 68, common::help_text().lines().count() as u16 + 2),
+        Modal::Help => {
+            let text = common::help_text();
+            let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+            common::centered(area, width as u16 + 4, text.lines().count() as u16 + 2)
+        }
         _ => common::centered(area, 70, 8),
     };
     frame.render_widget(Clear, popup);
@@ -723,6 +840,6 @@ fn draw_modal(frame: &mut Frame, area: Rect, app: &mut App) {
             );
             frame.render_widget(body, popup);
         }
-        Modal::Settings | Modal::None => {}
+        Modal::Popup | Modal::None => {}
     }
 }

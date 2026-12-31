@@ -1774,6 +1774,7 @@ impl Editor {
             media.prepare_face(
                 (self.note.card_id, false),
                 &face::sources(&preview.face),
+                false,
                 "",
             );
             frame.render_widget(Clear, area);
@@ -1794,7 +1795,7 @@ impl Editor {
                 .push((format!("anteprima{}", preview.answer), area));
             return;
         }
-        media.prepare_face((self.note.card_id, false), &sources, "");
+        media.prepare_face((self.note.card_id, false), &sources, false, "");
         self.draw_fields(frame, body, media, active);
 
         if let Some(recording) = &self.recording {
@@ -1840,7 +1841,7 @@ impl Editor {
                     .iter()
                     .map(|row| match &row.image {
                         Some(source) => media
-                            .fit_size(source, Size::new(width, tallest))
+                            .fit_size(source, Size::new(width, tallest), false)
                             .map_or(1, |s| s.height),
                         None => 1,
                     })
@@ -1947,7 +1948,8 @@ impl Editor {
                 }
                 match &row.image {
                     Some(source) if height > 1 && visible(y, height) => {
-                        if let Some(size) = media.fit_size(source, Size::new(width, tallest)) {
+                        if let Some(size) = media.fit_size(source, Size::new(width, tallest), false)
+                        {
                             let place = Rect::new(x, y as u16, size.width, size.height);
                             media.render_exact(frame, place, source);
                             self.pictures.push((source.clone(), place));

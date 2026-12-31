@@ -203,6 +203,11 @@ pub struct StudyCard {
     pub queue_kind: usize,
     #[serde(default)]
     pub fields: Vec<NoteField>,
+    /// 0 = none, 1-7 as in Anki
+    #[serde(default)]
+    pub flag: usize,
+    #[serde(default)]
+    pub marked: bool,
 }
 
 /// Official template render for the Edit preview pane (draft fields, unsaved).

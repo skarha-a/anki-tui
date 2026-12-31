@@ -15,11 +15,17 @@ use crate::models::{
     BrowseRow, CardPreviewRender, Deck, DeckCounts, DeckOptions, NoteField, StatsSummary, StudyCard,
 };
 
-const HELPER: &str = concat!(
+/// One program in several arguments: Linux allows 128 KiB for each.
+const HELPER: [&str; 5] = [
     include_str!("../scripts/anki_backend.py"),
     include_str!("../scripts/anki_windows.py"),
-    "\nmain()\n"
-);
+    include_str!("../scripts/anki_options.py"),
+    include_str!("../scripts/anki_tools.py"),
+    "\nmain()\n",
+];
+/// Puts it together, and leaves in `sys.argv` only what follows.
+const LOADER: &str = "import sys; source = ''.join(sys.argv[1:6]); del sys.argv[1:6]; \
+                      exec(compile(source, 'anki_helper', 'exec'))";
 const PROGRESS_PREFIX: &str = "ANKI_TUI_PROGRESS ";
 
 /// The helper program, in the language of the interface.
@@ -28,7 +34,8 @@ fn helper() -> Command {
     command
         .env("ANKI_TUI_LANGUAGE", crate::lang::code())
         .arg("-c")
-        .arg(HELPER);
+        .arg(LOADER)
+        .args(HELPER);
     command
 }
 
@@ -130,9 +137,11 @@ fn decode_response<T: DeserializeOwned>(output: &[u8]) -> Result<T> {
     if !response.ok {
         bail!(
             "{}",
-            response
-                .error
-                .unwrap_or_else(|| "official Anki backend failed".into())
+            // Our own messages are ValueErrors: the name of the class says nothing.
+            response.error.map_or_else(
+                || "official Anki backend failed".into(),
+                |error| error.trim_start_matches("ValueError: ").to_string()
+            )
         );
     }
     serde_json::from_value(response.result).context("decode official Anki backend result")
@@ -228,6 +237,31 @@ pub fn set_language(code: &str) -> Result<()> {
         return Ok(());
     }
     call("language", json!({ "code": code }))
+}
+
+/// Ask Anki to quit through its AnkiConnect add-on, as its own menu does.
+pub fn close_desktop() -> Result<()> {
+    use std::io::Read;
+    let port = std::env::var("ANKI_TUI_CONNECT_PORT").unwrap_or_else(|_| "8765".into());
+    let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).context(tr!(
+        "AnkiConnect non risponde",
+        "AnkiConnect does not answer"
+    ))?;
+    stream.set_read_timeout(Some(Duration::from_secs(40)))?;
+    let body = r#"{"action":"guiExitAnki","version":6}"#;
+    write!(
+        stream,
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    let reply = reply.split("\r\n\r\n").nth(1).unwrap_or_default();
+    let reply: Value = serde_json::from_str(reply).context("AnkiConnect")?;
+    match reply.get("error").and_then(Value::as_str) {
+        Some(error) => bail!("{error}"),
+        None => Ok(()),
+    }
 }
 
 /// Another window changed the collection since the last time.
@@ -578,6 +612,11 @@ pub fn media_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_part_of_the_helper_fits_in_an_argument() {
+        assert!(HELPER.iter().all(|part| part.len() < 128 * 1024));
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

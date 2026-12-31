@@ -282,6 +282,10 @@ pub(super) fn request_quit(app: &mut App) {
         return;
     }
 
+    if app.no_sync {
+        app.should_quit = true;
+        return;
+    }
     app.quit_after_sync = true;
     app.exit_sync_drawn = false;
     app.exit_sync_complete = false;

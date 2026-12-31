@@ -11,8 +11,9 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
+use crate::labels::{self, Side};
 use crate::media_view::MediaSession;
-use crate::models::{CardFace, FaceBlock, FaceRun};
+use crate::models::{CardFace, FaceBlock, FaceColumn, FaceRun};
 
 pub const BLACK: Color = Color::Rgb(0, 0, 0);
 /// Text and background are the terminal's own, so its theme and transparency apply.
@@ -30,6 +31,9 @@ pub struct FaceState {
     pub scroll: u16,
     /// Set while drawing: rows that do not fit (0 = everything visible).
     pub overflow: u16,
+    /// Set while drawing: atlas cards turn a page (question, then notes) instead of
+    /// scrolling by lines, because an image is drawn only when it is all on screen.
+    page: u16,
     /// Set while drawing: where the grades go, right under the question.
     pub bar: Position,
     /// Place inside the central squares, 0..1 (OLED).
@@ -68,6 +72,18 @@ impl FaceState {
         }
     }
 
+    pub fn scroll_up(&mut self) {
+        self.scroll = if self.page > 0 && self.scroll <= self.page {
+            0
+        } else {
+            self.scroll.saturating_sub(3)
+        };
+    }
+
+    pub fn scroll_down(&mut self) {
+        self.scroll = (self.scroll + 3).max(self.page).min(self.overflow);
+    }
+
     /// Top left corner of a block of this size inside `home`.
     pub fn place(&self, home: Rect, width: u16, height: u16) -> Position {
         let at = |free: u16, t: f32| (free as f32 * t).round() as u16;
@@ -103,6 +119,18 @@ enum Item {
     },
     /// (x offset, width, items)
     Columns(Vec<(u16, u16, Vec<Item>)>),
+    /// A picture with its names on it, at (x, y) from the corner of the whole.
+    Plate {
+        source: String,
+        size: Size,
+        corner: (u16, u16),
+        whole: Size,
+        names: Vec<(u16, u16, Line<'static>)>,
+        /// Where names fall on the drawing, in cells from the corner of the picture.
+        shaded: Vec<labels::Block>,
+        /// Empty rows added on top of the picture.
+        headroom: u16,
+    },
 }
 
 fn height(items: &[Item]) -> u16 {
@@ -111,6 +139,7 @@ fn height(items: &[Item]) -> u16 {
         .map(|item| match item {
             Item::Line(_) => 1,
             Item::Image { size, .. } => size.height,
+            Item::Plate { whole, .. } => whole.height,
             Item::Columns(columns) => columns.iter().map(|c| height(&c.2)).max().unwrap_or(0),
         })
         .fold(0u16, u16::saturating_add)
@@ -122,6 +151,7 @@ fn width(items: &[Item]) -> u16 {
         .map(|item| match item {
             Item::Line(line) => line.width() as u16,
             Item::Image { size, .. } => size.width,
+            Item::Plate { whole, .. } => whole.width,
             Item::Columns(columns) => columns.iter().map(|c| c.0 + c.1).max().unwrap_or(0),
         })
         .max()
@@ -209,11 +239,29 @@ fn wrap(chars: &[(char, Style)], max: u16) -> Vec<Line<'static>> {
     lines
 }
 
+/// Width of the longest line of text.
+fn longest(blocks: &[FaceBlock]) -> u16 {
+    blocks
+        .iter()
+        .map(|block| match block {
+            FaceBlock::Text { runs } => runs
+                .iter()
+                .flat_map(|run| run.text.chars())
+                .map(|c| c.width().unwrap_or(0) as u16)
+                .fold(0u16, u16::saturating_add),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 struct Builder<'a> {
     media: &'a MediaSession,
     /// Clozes with an index >= this are still covered.
     revealed: usize,
     image_height: u16,
+    /// Atlas card: the picture takes all the room there is.
+    atlas: bool,
     placeholder: Option<i32>,
     /// Row where the last revealed cloze ends, to keep it on screen.
     focus: Option<u16>,
@@ -260,9 +308,9 @@ impl Builder<'_> {
                         if self.cover(*cloze) {
                             items.push(Item::Line(Line::styled("[...]", covered)));
                         }
-                    } else if let Some(size) = self
-                        .media
-                        .fit_size(source, Size::new(max, self.image_height))
+                    } else if let Some(size) =
+                        self.media
+                            .fit_size(source, Size::new(max, self.image_height), self.atlas)
                     {
                         items.push(Item::Image {
                             source: source.clone(),
@@ -283,21 +331,62 @@ impl Builder<'_> {
                 FaceBlock::Separator => {
                     items.push(Item::Line(Line::styled("─".repeat(max as usize), fg(LINE))))
                 }
+                FaceBlock::Columns { columns } if self.plate(columns, max, &mut items) => {}
                 FaceBlock::Columns { columns } => {
                     // Desktop template: 20% text, 50% image, 20% text.
                     let gap = 2;
                     let images = columns.iter().filter(|c| c.image).count() as u16;
                     let texts = columns.len() as u16 - images;
                     let free = max.saturating_sub(gap * (columns.len() as u16).saturating_sub(1));
-                    let text_w = (free / 4).clamp(8, 44);
+                    // No wider than the names need: the rest is for the image.
+                    let needed = columns
+                        .iter()
+                        .filter(|c| !c.image)
+                        .map(|c| longest(&c.blocks))
+                        .max()
+                        .unwrap_or(0);
+                    let text_w = (free / 4).clamp(8, 44).min(needed.max(8));
                     let image_w = free.saturating_sub(text_w * texts) / images.max(1);
                     let mut x = 0;
-                    let mut out = Vec::new();
+                    let mut out: Vec<(u16, u16, Vec<Item>)> = Vec::new();
+                    let first_image = columns.iter().position(|c| c.image);
                     for column in columns {
                         let w = if column.image { image_w } else { text_w };
                         let start = top + height(&items);
-                        out.push((x, w, self.items(&column.blocks, w.max(1), start)));
+                        let inside = self.items(&column.blocks, w.max(1), start);
+                        // The names stay next to a picture narrower than its column.
+                        let w = if column.image {
+                            width(&inside).min(w)
+                        } else {
+                            w
+                        };
+                        out.push((x, w, inside));
                         x += w + gap;
+                    }
+                    // The names sit halfway up the picture and against it, so the eye goes
+                    // straight from its lines to them. Their finished height counts:
+                    // nothing moves when they are uncovered.
+                    let tall = out.iter().map(|c| height(&c.2)).max().unwrap_or(0);
+                    for (i, column) in columns.iter().enumerate().filter(|(_, c)| !c.image) {
+                        let Some(image) = first_image else { break };
+                        let (_, w, names) = &mut out[i];
+                        if i < image {
+                            for item in names.iter_mut() {
+                                if let Item::Line(line) = item {
+                                    let pad = w.saturating_sub(line.width() as u16) as usize;
+                                    line.spans.insert(0, Span::raw(" ".repeat(pad)));
+                                }
+                            }
+                        }
+                        let mut open = Builder {
+                            revealed: usize::MAX,
+                            placeholder: None,
+                            focus: None,
+                            ..*self
+                        };
+                        let finished = height(&open.items(&column.blocks, (*w).max(1), 0));
+                        let above = tall.saturating_sub(finished) / 2;
+                        names.splice(0..0, (0..above).map(|_| Item::Line(Line::default())));
                     }
                     items.push(Item::Columns(out));
                 }
@@ -309,6 +398,206 @@ impl Builder<'_> {
         items
     }
 }
+
+/// The cloze of a line that is only that, and its text.
+fn single_name(block: &FaceBlock) -> Option<(i32, String)> {
+    let FaceBlock::Text { runs } = block else {
+        return None;
+    };
+    let mut cloze = None;
+    let mut text = String::new();
+    for run in runs.iter().filter(|run| !run.text.trim().is_empty()) {
+        if run.cloze < 0 || cloze.is_some_and(|c| c != run.cloze) {
+            return None;
+        }
+        cloze = Some(run.cloze);
+        text.push_str(&run.text);
+    }
+    Some((cloze?, text))
+}
+
+impl Builder<'_> {
+    /// Names at their leader lines. False when the places of this plate are not known.
+    fn plate(&mut self, columns: &[FaceColumn], max: u16, items: &mut Vec<Item>) -> bool {
+        let source = columns
+            .iter()
+            .filter(|c| c.image)
+            .flat_map(|c| &c.blocks)
+            .find_map(|b| match b {
+                FaceBlock::Image { source, cloze } if !self.hidden(*cloze) => Some(source),
+                _ => None,
+            });
+        let Some(source) = source.filter(|_| self.atlas) else {
+            return false;
+        };
+        let labels = labels::of(source);
+        if labels.is_empty() || !self.media.has_ready_image_for(source) {
+            return false;
+        }
+        let blocks: Vec<&FaceBlock> = columns
+            .iter()
+            .filter(|c| !c.image)
+            .flat_map(|c| &c.blocks)
+            .collect();
+        let known: Vec<Option<(i32, String)>> = blocks.iter().map(|b| single_name(b)).collect();
+        let names: Vec<String> = known
+            .iter()
+            .map(|n| n.as_ref().map(|n| n.1.clone()).unwrap_or_default())
+            .collect();
+        let found = labels::assign(&names, labels);
+        // Without a place: listed beside the picture, as on the other cards.
+        let rest: Vec<FaceBlock> = blocks
+            .iter()
+            .zip(&found)
+            .filter(|(b, f)| f.is_empty() && !matches!(b, FaceBlock::Blank { .. }))
+            .map(|(b, _)| (*b).clone())
+            .collect();
+        let gap = 2;
+        let rest_w = longest(&rest).min(max / 5);
+        let free = max.saturating_sub(if rest_w > 0 { rest_w + gap } else { 0 });
+        let texts: Vec<(i32, Vec<(char, Style)>, &labels::Label)> = blocks
+            .iter()
+            .zip(&known)
+            .zip(&found)
+            .filter_map(|((block, name), found)| Some((*block, name.as_ref()?.0, found)))
+            .flat_map(|(block, cloze, found)| {
+                let mut chars = Vec::new();
+                if let FaceBlock::Text { runs } = block {
+                    for run in runs {
+                        chars.extend(
+                            run.text
+                                .trim_matches('\n')
+                                .chars()
+                                .map(|c| (c, run_style(run))),
+                        );
+                    }
+                }
+                found.iter().map(move |label| {
+                    let number = label.number.map(|n| format!("{n} ")).unwrap_or_default();
+                    let mut text: Vec<_> = number.chars().map(|c| (c, fg(ITALIC))).collect();
+                    text.extend(chars.iter().copied());
+                    (cloze, text, *label)
+                })
+            })
+            .collect();
+
+        // The largest picture that leaves room for its names; shorter lines of text
+        // only when the longer ones would make it smaller.
+        let mut best: Option<(Size, Vec<Vec<Line>>, Vec<labels::Block>, labels::Block)> = None;
+        for text_w in [44u16, 32, 24, 18] {
+            let wrapped: Vec<Vec<Line>> = texts
+                .iter()
+                .map(|(_, chars, _)| wrap(chars, text_w))
+                .collect();
+            let mut cap = Size::new(free, self.image_height);
+            while cap.height >= 4 && cap.width >= 8 {
+                let Some(size) = self.media.fit_size(source, cap, true) else {
+                    break;
+                };
+                if best.as_ref().is_some_and(|b| b.0.height >= size.height) {
+                    break;
+                }
+                let wanted: Vec<_> = texts
+                    .iter()
+                    .zip(&wrapped)
+                    .filter_map(|((_, _, label), lines)| {
+                        let (x, y) = self.media.cell_of(source, size, (label.x, label.y))?;
+                        let w = lines.iter().map(|l| l.width()).max().unwrap_or(0).max(5) as u16;
+                        Some((x, y, label.side, w, lines.len() as u16))
+                    })
+                    .collect();
+                let placed = labels::arrange(&wanted);
+                let mut whole = labels::bounds(size, &placed);
+                let above = (labels::headroom(size, &placed) + whole.y).max(0);
+                whole.y -= above;
+                whole.h += above;
+                if whole.w <= free as i32 && whole.h <= self.image_height as i32 {
+                    best = Some((size, wrapped, placed, whole));
+                    break;
+                }
+                cap = Size::new(
+                    cap.width.min(size.width),
+                    size.height - size.height.div_ceil(40),
+                );
+            }
+        }
+        let Some((size, wrapped, placed, whole)) = best else {
+            return false;
+        };
+
+        let headroom = labels::headroom(size, &placed) as u16;
+        let shaded = texts
+            .iter()
+            .zip(&placed)
+            .filter(|((_, _, label), _)| label.over)
+            .map(|(_, place)| *place)
+            .collect();
+        let mut names = Vec::new();
+        for (((cloze, _, label), lines), place) in texts.iter().zip(wrapped).zip(placed) {
+            let hidden = self.hidden(*cloze);
+            let lines = if hidden {
+                // The next one to answer stands out.
+                let color = if *cloze as usize == self.revealed {
+                    ACCENT
+                } else {
+                    FAINT
+                };
+                let style = fg(color).add_modifier(Modifier::BOLD);
+                let mark = Line::from(Span::styled("[...]", style));
+                let above = (lines.len() - 1) / 2;
+                let mut covered = vec![Line::default(); above];
+                covered.push(mark);
+                covered
+            } else {
+                lines
+            };
+            // Always the whole block, blanks too: over a picture the terminal keeps what
+            // was written before, and `[...]` would show through a shorter name.
+            let mut lines = lines.into_iter();
+            for row in 0..place.h {
+                let mut line = lines.next().unwrap_or_default();
+                let room = (place.w - line.width() as i32).max(0) as usize;
+                let before = match label.side {
+                    Side::Left => room,
+                    Side::Right => 0,
+                    Side::Above | Side::Below => room / 2,
+                };
+                line.spans.insert(0, Span::raw(" ".repeat(before)));
+                line.spans.push(Span::raw(" ".repeat(room - before)));
+                names.push((
+                    (place.x - whole.x) as u16,
+                    (place.y - whole.y + row) as u16,
+                    line,
+                ));
+            }
+        }
+        let whole_size = Size::new(whole.w as u16, whole.h as u16);
+        let plate = Item::Plate {
+            source: source.clone(),
+            size,
+            corner: (-whole.x as u16, -whole.y as u16),
+            whole: whole_size,
+            names,
+            shaded,
+            headroom,
+        };
+        if rest.is_empty() {
+            items.push(plate);
+            return true;
+        }
+        let mut list = self.items(&rest, rest_w.max(8), 0);
+        let above = whole_size.height.saturating_sub(height(&list)) / 2;
+        list.splice(0..0, (0..above).map(|_| Item::Line(Line::default())));
+        items.push(Item::Columns(vec![
+            (0, whole_size.width, vec![plate]),
+            (whole_size.width + gap, rest_w.max(8), list),
+        ]));
+        true
+    }
+}
+
+#[cfg(test)]
+thread_local!(static LAST_HEADROOM: std::cell::Cell<u16> = const { std::cell::Cell::new(0) });
 
 fn draw_items(
     frame: &mut Frame,
@@ -331,7 +620,51 @@ fn draw_items(
                 let area = Rect::new(x, row.max(0) as u16, size.width, size.height);
                 // An image cannot be cut: draw it only when it is entirely on screen.
                 if row >= clip.y as i32 && area.intersection(clip) == area {
+                    // Without names on it: no rows or shades left from a larger window.
+                    media.shade(source, *size, 0, &[]);
                     media.render_exact(frame, area, source);
+                } else {
+                    let first = row.max(clip.y as i32) as u16;
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(
+                            tr!("[immagine: ↑/↓ per scorrere]", "[image: ↑/↓ to scroll]"),
+                            fg(FAINT),
+                        )),
+                        Rect::new(x, first, clip.right().saturating_sub(x), 1).intersection(clip),
+                    );
+                }
+            }
+            Item::Plate {
+                source,
+                size,
+                corner,
+                names,
+                whole,
+                shaded,
+                headroom,
+            } if visible => {
+                let picture = Rect::new(
+                    x + corner.0,
+                    (row + corner.1 as i32).max(0) as u16,
+                    size.width,
+                    size.height,
+                );
+                let all = Rect::new(x, row.max(0) as u16, whole.width, whole.height);
+                if row >= clip.y as i32 && all.intersection(clip) == all {
+                    media.shade(source, *size, *headroom, shaded);
+                    #[cfg(test)]
+                    LAST_HEADROOM.with(|h| h.set(*headroom));
+                    media.render_plate(frame, picture, *headroom, source);
+                    let picture = Rect::new(
+                        picture.x,
+                        picture.y - headroom,
+                        picture.width,
+                        picture.height + headroom,
+                    );
+                    let covered = media.zoom_area();
+                    for (dx, dy, line) in names {
+                        write_over(frame, x + dx, row as u16 + dy, line, picture, covered);
+                    }
                 } else {
                     let first = row.max(clip.y as i32) as u16;
                     frame.render_widget(
@@ -354,10 +687,43 @@ fn draw_items(
     }
 }
 
+/// Text over a picture: only its own cells are sent, the picture stays under them.
+fn write_over(
+    frame: &mut Frame,
+    mut x: u16,
+    y: u16,
+    line: &Line,
+    picture: Rect,
+    covered: Option<Rect>,
+) {
+    let area = frame.area();
+    for span in &line.spans {
+        for c in span.content.chars() {
+            let at = Position::new(x, y);
+            let w = c.width().unwrap_or(0) as u16;
+            x += w;
+            // The first cell of the picture holds the whole of it.
+            let holds = at == Position::new(picture.x, picture.y);
+            if w == 0 || holds || !area.contains(at) || covered.is_some_and(|z| z.contains(at)) {
+                continue;
+            }
+            if let Some(cell) = frame.buffer_mut().cell_mut(at) {
+                cell.reset();
+                cell.set_char(c).set_style(span.style);
+            }
+        }
+    }
+}
+
 fn has_columns(blocks: &[FaceBlock]) -> bool {
     blocks
         .iter()
         .any(|b| matches!(b, FaceBlock::Columns { .. }))
+}
+
+/// A picture with lists of names beside it, in columns.
+pub fn is_atlas(face: &CardFace) -> bool {
+    has_columns(&face.front) || has_columns(&face.answer_front)
 }
 
 /// Image sources used by the face, each once.
@@ -392,18 +758,25 @@ pub fn draw(
         return;
     }
     let clip = Rect::new(area.x + 2, area.y + 1, area.width - 4, area.height - 2);
-    let home = center_box(clip);
+    // A plate needs the whole screen; the other cards stay in the central squares.
+    let atlas = is_atlas(face);
+    let home = if atlas { clip } else { center_box(clip) };
     let answer_blocks = if face.answer_front.is_empty() {
         &face.front
     } else {
         &face.answer_front
     };
     // Question on the left, notes on the right; alone, it gets the whole width.
-    let wide = has_columns(answer_blocks);
-    let side_by_side = !wide && !face.extra.is_empty() && home.width >= 80;
+    let side_by_side = !atlas && !face.extra.is_empty() && home.width >= 80;
     let gap = 4;
     // The card takes at most 85% of the squares: the rest is room to move.
-    let roomy = |n: u16| if n >= 40 { n - n * 15 / 100 } else { n };
+    let roomy = |n: u16| {
+        if n >= 40 && !atlas {
+            n - n * 15 / 100
+        } else {
+            n
+        }
+    };
     let (box_w, box_h) = (
         roomy(home.width),
         roomy(home.height).saturating_sub(BAR.height),
@@ -423,52 +796,69 @@ pub fn draw(
 
     // Lay out the finished answer first: position and image size come from it, so
     // nothing moves while clozes open or when the card is turned.
-    let layout = |media: &MediaSession, answer: bool, revealed: usize, cap: u16| {
-        let mut builder = Builder {
-            media,
-            revealed: if answer { usize::MAX } else { revealed },
-            image_height: cap,
-            placeholder: None,
-            focus: None,
-        };
-        let blocks = if answer { answer_blocks } else { &face.front };
-        let mut front = builder.items(blocks, column, 0);
-        let mut back = Vec::new();
-        if answer && !face.extra.is_empty() {
-            back = builder.items(&face.extra, column, 0);
-        }
-        if answer && !face.tags.is_empty() {
-            let target = if back.is_empty() {
-                &mut front
-            } else {
-                &mut back
+    let layout =
+        |media: &MediaSession, answer: bool, revealed: usize, (cap, extra_cap): (u16, u16)| {
+            let mut builder = Builder {
+                media,
+                revealed: if answer { usize::MAX } else { revealed },
+                image_height: cap,
+                atlas,
+                placeholder: None,
+                focus: None,
             };
-            target.push(Item::Line(Line::default()));
-            let tags = face.tags.join("  ");
-            let tags: Vec<_> = tags.chars().map(|c| (c, fg(FAINT))).collect();
-            target.extend(wrap(&tags, column).into_iter().map(Item::Line));
-        }
-        let total = if side_by_side {
-            height(&front).max(height(&back))
-        } else if back.is_empty() {
-            height(&front)
-        } else {
-            height(&front) + 1 + height(&back)
+            let blocks = if answer { answer_blocks } else { &face.front };
+            let mut front = builder.items(blocks, column, 0);
+            let mut back = Vec::new();
+            if answer && !face.extra.is_empty() {
+                builder.image_height = extra_cap;
+                back = builder.items(&face.extra, column, 0);
+            }
+            if answer && !face.tags.is_empty() {
+                let target = if back.is_empty() {
+                    &mut front
+                } else {
+                    &mut back
+                };
+                target.push(Item::Line(Line::default()));
+                let tags = face.tags.join("  ");
+                let tags: Vec<_> = tags.chars().map(|c| (c, fg(FAINT))).collect();
+                target.extend(wrap(&tags, column).into_iter().map(Item::Line));
+            }
+            let total = if side_by_side {
+                height(&front).max(height(&back))
+            } else if back.is_empty() {
+                height(&front)
+            } else {
+                height(&front) + 1 + height(&back)
+            };
+            (front, back, total, builder.focus)
         };
-        (front, back, total, builder.focus)
-    };
 
     // Images shrink until the card stays in the squares, then (long text) the card
     // grows out of them, and only a card taller than the screen scrolls.
-    let mut cap = box_h;
+    let mut cap = (box_h, box_h);
     let mut full = layout(media, true, 0, cap);
-    while full.2 > box_h && cap > box_h / 3 {
-        cap = (cap * 9 / 10).max(box_h / 3);
-        full = layout(media, true, 0, cap);
-    }
-    while full.2 > clip.height && cap > 8 {
-        cap = (cap * 4 / 5).max(8);
-        full = layout(media, true, 0, cap);
+    if atlas {
+        // A page for the question and one for the notes, each as tall as the screen.
+        for _ in 0..4 {
+            let over = |items: &[Item]| height(items).saturating_sub(clip.height);
+            let over = (over(&full.0), over(&full.1));
+            if over == (0, 0) || cap == (8, 8) {
+                break;
+            }
+            cap.0 = cap.0.saturating_sub(over.0).max(8);
+            cap.1 = cap.1.saturating_sub(over.1).max(8);
+            full = layout(media, true, 0, cap);
+        }
+    } else {
+        while full.2 > box_h && cap.0 > box_h / 3 {
+            cap = [(cap.0 * 9 / 10).max(box_h / 3); 2].into();
+            full = layout(media, true, 0, cap);
+        }
+        while full.2 > clip.height && cap.0 > 8 {
+            cap = [(cap.0 * 4 / 5).max(8); 2].into();
+            full = layout(media, true, 0, cap);
+        }
     }
     let question_w = width(&full.0).max(BAR.width).min(column);
     let question_h = height(&full.0);
@@ -496,6 +886,11 @@ pub fn draw(
     state.bar = Position::new(x, (top + bar_after).min(clip.bottom()) + 1);
 
     state.overflow = total.saturating_sub(clip.height);
+    state.page = 0;
+    if atlas && state.overflow > 0 && !back.is_empty() && height(&front) <= clip.height {
+        state.page = height(&front) + 1;
+        state.overflow = state.overflow.max(state.page);
+    }
     if !answer {
         if let Some(focus) = focus.filter(|_| state.overflow > 0) {
             state.scroll = state.scroll.max(focus.saturating_sub(clip.height));
@@ -509,7 +904,13 @@ pub fn draw(
         draw_items(frame, media, &back, x + question_w + gap, y, clip);
     } else if !back.is_empty() {
         let y = y + height(&front) as i32 + 1;
-        draw_items(frame, media, &back, x, y, clip);
+        // Notes narrower than the question are centred under it (atlas).
+        let shift = if atlas {
+            used.saturating_sub(width(&back)) / 2
+        } else {
+            0
+        };
+        draw_items(frame, media, &back, x + shift, y, clip);
     }
 }
 
@@ -614,6 +1015,23 @@ mod tests {
     }
 
     #[test]
+    fn atlas_cards_turn_pages() {
+        let mut state = FaceState {
+            page: 51,
+            overflow: 60,
+            ..FaceState::default()
+        };
+        state.scroll_down();
+        assert_eq!(state.scroll, 51);
+        state.scroll_down();
+        assert_eq!(state.scroll, 54);
+        state.scroll_up();
+        assert_eq!(state.scroll, 51);
+        state.scroll_up();
+        assert_eq!(state.scroll, 0);
+    }
+
+    #[test]
     fn wrap_keeps_all_words() {
         let text = "uno due tre quattro parolalunghissimadavvero cinque";
         let chars: Vec<_> = text.chars().map(|c| (c, Style::default())).collect();
@@ -669,5 +1087,113 @@ mod tests {
             state = next;
         }
         assert!(places.len() > 40);
+    }
+
+    /// Every plate of the real labels file, at several window sizes: the picture and all
+    /// the names must be there. Run with ANKI_TUI_PROFILE and `--include-ignored`.
+    #[test]
+    #[ignore]
+    fn all_plates_are_drawn() {
+        let path = dirs::data_dir().unwrap().join("anki-tui/labels.json");
+        let all: std::collections::BTreeMap<String, Vec<labels::Label>> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let all: Vec<_> = all.into_iter().collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..12 {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((source, found)) = all.get(i) else {
+                        break;
+                    };
+                    let mut names: Vec<(usize, String)> =
+                        found.iter().map(|l| (l.order, l.name.clone())).collect();
+                    names.sort();
+                    names.dedup();
+                    let texts = |range: std::ops::Range<usize>| FaceColumn {
+                        image: false,
+                        blocks: range
+                            .map(|i| FaceBlock::Text {
+                                runs: vec![run(&names[i].1, i as i32)],
+                            })
+                            .collect(),
+                    };
+                    let half = names.len() / 2;
+                    let face = CardFace {
+                        front: vec![
+                            FaceBlock::Text {
+                                runs: vec![run("Titolo", -1)],
+                            },
+                            FaceBlock::Columns {
+                                columns: vec![
+                                    texts(0..half),
+                                    FaceColumn {
+                                        image: true,
+                                        blocks: vec![FaceBlock::Image {
+                                            source: source.clone(),
+                                            cloze: -1,
+                                        }],
+                                    },
+                                    texts(half..names.len()),
+                                ],
+                            },
+                        ],
+                        clozes: names.len(),
+                        ..CardFace::default()
+                    };
+                    let mut media = MediaSession::for_test();
+                    media.prepare_face((1, false), &sources(&face), true, "");
+                    for (w, h) in [(384, 98), (190, 98), (190, 48), (120, 40), (100, 30)] {
+                        for answer in [false, true] {
+                            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                            let mut state = FaceState::default().next();
+                            let mut seen = Vec::new();
+                            LAST_HEADROOM.with(|h| h.set(0));
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    terminal
+                                        .draw(|f| {
+                                            media.begin_frame();
+                                            draw(
+                                                f,
+                                                f.area(),
+                                                &face,
+                                                answer,
+                                                &mut state,
+                                                &mut media,
+                                            );
+                                            seen = f.buffer_mut().content.clone();
+                                        })
+                                        .unwrap();
+                                }));
+                            let cells = &seen;
+                            let shown = cells.iter().any(|c| c.symbol().len() > 1000);
+                            // Nothing written on the first row of the picture.
+                            let clean = cells
+                                .iter()
+                                .position(|c| c.symbol().len() > 1000)
+                                .is_some_and(|i| {
+                                    let data = cells[i].symbol();
+                                    let start = data.find('[').unwrap() + 1;
+                                    let end = data.find('X').unwrap();
+                                    let wide: usize = data[start..end].parse().unwrap();
+                                    cells[i + 1..i + wide].iter().all(|c| {
+                                        c.diff_option == ratatui::buffer::CellDiffOption::Skip
+                                    })
+                                });
+                            // The rows counted are really in the picture.
+                            let counted = LAST_HEADROOM.with(|h| h.get());
+                            let clean = clean && (counted > 0) == (media.rows_added(source) > 0);
+                            if result.is_err() || !shown || !clean {
+                                println!(
+                                    "SENZA {source} {w}x{h} {answer} panic={} pulita={clean}",
+                                    result.is_err()
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }

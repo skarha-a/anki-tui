@@ -78,6 +78,156 @@ class Scores:
                 print("scores:", repr(error), file=sys.stderr)
 
 
+# ------------------------------------------------------------------ AnkiConnect (add-on)
+
+
+class Connect:
+    """Answers on AnkiConnect's port with the user's own add-on code, so scripts and the MCP
+    server work the same with Anki or with this program open. Folder in ANKI_TUI_CONNECT.
+    The parts that move Anki's windows are refused."""
+
+    def __init__(self, server):
+        self.addon, self.timers, self.retry = None, [], 0.0
+        self.server = server
+        folder = Path(os.environ.get("ANKI_TUI_CONNECT") or "/nonexistent")
+        if not (folder / "web.py").is_file():
+            return
+        meta = folder / "meta.json"
+        meta = json.loads(meta.read_text()) if meta.is_file() else {}
+        if meta.get("disabled"):
+            return
+        config = {**json.loads((folder / "config.json").read_text()), **(meta.get("config") or {})}
+        if os.environ.get("ANKI_TUI_CONNECT_PORT"):
+            config["webBindPort"] = int(os.environ["ANKI_TUI_CONNECT_PORT"])
+        from anki.buildinfo import version
+
+        connect = self
+
+        class Window:
+            """What the add-on needs of Anki's main window."""
+
+            reviewer, state = None, "deckBrowser"
+            pm = types.SimpleNamespace(name=Path(server.path).parent.name)
+            addonManager = types.SimpleNamespace(
+                getConfig=lambda _name: dict(config), writeConfig=lambda *_: None
+            )
+            col = property(lambda _self: server.col)
+
+            def reset(self):
+                pass
+
+        class Timer:
+            def __init__(self):
+                self.timeout = types.SimpleNamespace(connect=lambda _call: None)
+
+            def start(self, _delay):
+                pass  # the server's own loop calls `advance`
+
+            @staticmethod
+            def singleShot(delay, call):
+                connect.timers.append((time.monotonic() + delay / 1000, call))
+
+        def module(name, **values):
+            made = types.ModuleType(name)
+            made.__dict__.update(values)
+            return made
+
+        box = types.SimpleNamespace(critical=lambda *_: None)
+        self.fakes = {
+            "aqt": module(
+                "aqt", appVersion=version, mw=Window(),
+                gui_hooks=types.SimpleNamespace(profile_will_close=[]),
+                dialogs=types.SimpleNamespace(_dialogs={}),
+            ),
+            "aqt.qt": module("aqt.qt", Qt=None, QTimer=Timer, QMessageBox=box, QCheckBox=None),
+            "aqt.editor": module("aqt.editor"),
+            "aqt.operations": module("aqt.operations", on_op_finished=lambda *_: None),
+        }
+        self.fakes["aqt"].editor = self.fakes["aqt.editor"]
+        self.fakes["aqt"].operations = self.fakes["aqt.operations"]
+        self.fakes["aqt"].qt = self.fakes["aqt.qt"]
+        name = "anki_connect_addon"
+        spec = importlib.util.spec_from_file_location(
+            name, folder / "__init__.py", submodule_search_locations=[str(folder)]
+        )
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[name] = package
+        try:
+            self.inside(lambda: spec.loader.exec_module(package))
+        except Exception as error:
+            print("connect:", repr(error), file=sys.stderr)
+            return
+        self.addon = package.ac
+        answer, permission = self.addon.handler_async, self.addon.permission
+
+        def refuse_windows(request, *args, **kwargs):
+            action = request.get("action") if isinstance(request, dict) else None
+            if isinstance(action, str) and (action.startswith("gui") or action in ("sync", "loadProfile")):
+                error = (
+                    f"{action}: non disponibile con anki-tui aperto (per sincronizzare: tasto y)"
+                    if italian() else f"{action}: not available while anki-tui is open (to sync: key y)"
+                )
+                return package.completed({"result": None, "error": error})
+            return answer(request, *args, **kwargs)
+
+        self.addon.handler_async = self.addon.server.handler = refuse_windows
+        self.addon.permission = lambda origin, allowed: (
+            permission(origin, True) if allowed else {"permission": "denied"}
+        )
+
+    def inside(self, call):
+        """The add-on imports `aqt` while it runs; other add-ons here have their own."""
+        before = {name: sys.modules.get(name) for name in self.fakes}
+        sys.modules.update(self.fakes)
+        try:
+            return call()
+        finally:
+            for name, old in before.items():
+                if old is None:
+                    del sys.modules[name]
+                else:
+                    sys.modules[name] = old
+
+    @property
+    def socket(self):
+        return self.addon.server.sock if self.addon and self.addon.timer else None
+
+    def wait(self):
+        """Seconds until there is something to do; None: only when somebody connects."""
+        if not self.addon:
+            return None
+        if self.addon.server.clients:
+            return 0.005
+        if self.timers:
+            return max(0.0, min(t for t, _ in self.timers) - time.monotonic())
+        return None if self.addon.timer else 5.0
+
+    def advance(self) -> None:
+        if not self.addon:
+            return
+        if not self.addon.timer:  # the port was taken
+            if time.monotonic() > self.retry:
+                self.retry = time.monotonic() + 5
+                self.inside(self.addon.startWebServer)
+            return
+        self.inside(self.steps)
+
+    def steps(self) -> None:
+        self.addon.server.advance()
+        now = time.monotonic()
+        ready = [call for t, call in self.timers if t <= now]
+        self.timers = [entry for entry in self.timers if entry[0] > now]
+        for call in ready:
+            try:
+                call()
+            except Exception as error:
+                print("connect:", repr(error), file=sys.stderr)
+
+    def close(self) -> None:
+        if self.addon:
+            self.addon.server.close()
+
+
 # ------------------------------------------------------------------ shared server
 
 
@@ -137,6 +287,7 @@ class Server:
         self.scores = None
         self.clients: dict = {}
         self.released_by = None
+        self.connect = None
 
     def open(self):
         if self.col is None:
@@ -148,6 +299,8 @@ class Server:
                     backup_folder=str(backups), force=False, wait_for_completion=False
                 )
             self.scores = Scores(self.col, self.path)
+            if self.connect is None:
+                self.connect = Connect(self)
         return self.col
 
     def close(self) -> None:
@@ -184,6 +337,12 @@ class Server:
             while True:
                 due = self.scores.due if self.scores else None
                 timeout = max(0.0, due - time.monotonic()) if due is not None else None
+                door = self.connect.socket if self.connect else None
+                if door is not None and door not in selector.get_map():
+                    selector.register(door, selectors.EVENT_READ)
+                wait = self.connect.wait() if self.connect else None
+                if wait is not None:
+                    timeout = wait if timeout is None else min(timeout, wait)
                 if not served:
                     timeout = 1.0
                 for key, _ in selector.select(timeout):
@@ -192,6 +351,8 @@ class Server:
                         self.clients[sock] = Client(sock)
                         selector.register(sock, selectors.EVENT_READ)
                         served = True
+                    elif key.fileobj is door:
+                        pass
                     elif not self.read(self.clients[key.fileobj]):
                         selector.unregister(key.fileobj)
                         gone = self.clients.pop(key.fileobj)
@@ -200,15 +361,30 @@ class Server:
                         gone.sock.close()
                 if served and not self.clients:
                     return
+                if self.connect:
+                    self.advance_connect()
                 if not served and time.monotonic() - started > 10:
                     return
                 if self.scores and self.scores.due is not None and time.monotonic() >= self.scores.due:
                     self.scores.write()
         finally:
+            if self.connect:
+                self.connect.close()
             self.close()
             self.listener.close()
             if os.path.exists(self.address):
                 os.unlink(self.address)
+
+    def advance_connect(self) -> None:
+        """One step for AnkiConnect; windows and scores learn of what it changed."""
+        if self.released_by is None:
+            self.open()
+        before = self.col.db.scalar("select mod from col") if self.col else None
+        self.connect.advance()
+        if self.col and self.col.db.scalar("select mod from col") != before:
+            for other in self.clients.values():
+                other.changed = True
+            self.scores.soon(True)
 
     def read(self, client: Client) -> bool:
         try:
@@ -272,6 +448,10 @@ class Server:
             return None
         if self.released_by is not None:
             raise RuntimeError("sincronizzazione in corso, riprova tra poco" if italian() else "sync in progress, try again shortly")
+        if action == "tool" and args["step"].startswith("replace:"):
+            result = replace_collection(self, args["step"].partition(":")[2])
+            self.scores.soon(True)
+            return result
         col = self.open()
         before = col.db.scalar("select mod from col")
         try:

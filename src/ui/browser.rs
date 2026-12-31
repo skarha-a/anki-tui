@@ -2199,6 +2199,7 @@ impl Browser {
             preview_state.media.prepare_face(
                 (self.shown, false),
                 &face::sources(&preview_state.face),
+                false,
                 "",
             );
             face::draw(

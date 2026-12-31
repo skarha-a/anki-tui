@@ -280,6 +280,28 @@ pub fn mpv_available() -> bool {
         .unwrap_or(false)
 }
 
+/// The picture and the point of the file where it starts (its margins may be cut).
+fn read_image(
+    fname: &str,
+    level: f32,
+    clear_white: bool,
+) -> Result<(image::DynamicImage, (u32, u32))> {
+    let path = media_path(fname)?;
+    let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    let image = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .context("guess image format")
+        .and_then(|reader| reader.decode().context("decode image"))?;
+    // Without the glare of the paper the drawing can be brighter.
+    let cleared = clear_white
+        .then(|| crate::white::clear_at(&image.to_rgba8(), zoom_level()))
+        .flatten();
+    Ok(match cleared {
+        Some((image, start)) => (image::DynamicImage::ImageRgba8(image), start),
+        None => (dim_image(image, level), (0, 0)),
+    })
+}
+
 struct Zoom {
     source: String,
     area: ratatui::layout::Rect,
@@ -300,8 +322,14 @@ pub struct MediaSession {
     zoom: Option<Zoom>,
     /// Original size in pixels, by file name.
     pixels: std::collections::HashMap<String, (u32, u32)>,
+    /// Atlas pictures as they were read, and the parts darkened under the names.
+    plates: std::collections::HashMap<String, (image::DynamicImage, Vec<[u32; 4]>)>,
+    /// Where the shown part starts in the file, by file name.
+    starts: std::collections::HashMap<String, (u32, u32)>,
     last_key: Option<(i64, bool)>,
     last_image_sources: Vec<String>,
+    /// Atlas card: white paper becomes transparent.
+    clear_white: bool,
     pub last_image_status: Option<String>,
 }
 
@@ -321,8 +349,11 @@ impl MediaSession {
             placed: Vec::new(),
             zoom: None,
             pixels: std::collections::HashMap::new(),
+            plates: std::collections::HashMap::new(),
+            starts: std::collections::HashMap::new(),
             last_key: None,
             last_image_sources: Vec::new(),
+            clear_white: false,
             last_image_status: None,
         }
     }
@@ -361,6 +392,15 @@ impl MediaSession {
         }
     }
 
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        let mut media = Self::new();
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ProtocolType::Iterm2);
+        media.picker = Some(picker);
+        media
+    }
+
     /// Drop detected picker (e.g. after TUI suspend/restore).
     pub fn picker_reset(&mut self) {
         self.picker = None;
@@ -381,6 +421,7 @@ impl MediaSession {
 
     pub fn clear_images(&mut self) {
         self.images.clear();
+        self.plates.clear();
         self.placed.clear();
         self.zoom = None;
         self.last_image_sources.clear();
@@ -468,7 +509,13 @@ impl MediaSession {
 
     /// Study screen: load every image of the card once, and play its sounds when
     /// the visible side changes.
-    pub fn prepare_face(&mut self, key: (i64, bool), images: &[String], sounds_html: &str) {
+    pub fn prepare_face(
+        &mut self,
+        key: (i64, bool),
+        images: &[String],
+        clear_white: bool,
+        sounds_html: &str,
+    ) {
         self.init_picker();
         if self.last_key != Some(key) {
             self.last_key = Some(key);
@@ -483,15 +530,32 @@ impl MediaSession {
             }
             let _ = self.play_mpv_playlist(&paths);
         }
-        if images == self.last_image_sources {
+        if images == self.last_image_sources && clear_white == self.clear_white {
             return;
         }
+        self.clear_white = clear_white;
         self.images.clear();
+        self.plates.clear();
         self.zoom = None;
         self.last_image_sources = images.to_vec();
-        for source in images {
-            if let Ok(image) = self.load_image(source) {
-                self.images.push((source.clone(), image));
+        // Read and cleaned all at once: a plate takes a moment.
+        let read: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = images
+                .iter()
+                .map(|source| scope.spawn(move || read_image(source, image_level(), clear_white)))
+                .collect();
+            jobs.into_iter().map(|job| job.join()).collect()
+        });
+        for (source, image) in images.iter().zip(read) {
+            if let Ok(Ok((image, start))) = image {
+                self.starts.insert(source.clone(), start);
+                if clear_white && !crate::labels::of(source).is_empty() {
+                    self.plates
+                        .insert(source.clone(), (image.clone(), Vec::new()));
+                }
+                if let Ok(image) = self.show_image(source, image) {
+                    self.images.push((source.clone(), image));
+                }
             }
         }
     }
@@ -553,6 +617,12 @@ impl MediaSession {
         click: bool,
         screen: ratatui::layout::Rect,
     ) -> bool {
+        // A plate is already as large as it can be, and its names are written around it:
+        // only a click covers them, and the next click brings them back.
+        if self.clear_white && (self.zoom.is_some() || !click) {
+            let inside = self.zoom.as_ref().is_some_and(|z| z.area.contains(mouse));
+            return (click || !inside) && self.zoom.take().is_some();
+        }
         let target = match &self.zoom {
             Some(zoom) if zoom.area.contains(mouse) => {
                 if !click {
@@ -619,6 +689,10 @@ impl MediaSession {
         self.zoom.take().is_some()
     }
 
+    pub fn zoom_area(&self) -> Option<ratatui::layout::Rect> {
+        self.zoom.as_ref().map(|zoom| zoom.area)
+    }
+
     pub fn draw_zoom(&mut self, frame: &mut Frame) {
         if let Some(zoom) = self.zoom.as_mut() {
             frame.render_widget(ratatui::widgets::Clear, zoom.area);
@@ -630,10 +704,12 @@ impl MediaSession {
         }
     }
 
+    /// `enlarge`: as large as `max` allows, whatever the size of the file.
     pub fn fit_size(
         &self,
         source: &str,
         max: ratatui::layout::Size,
+        enlarge: bool,
     ) -> Option<ratatui::layout::Size> {
         self.images.iter().find(|(name, _)| name == source)?;
         let (w, h) = *self.pixels.get(source)?;
@@ -641,7 +717,8 @@ impl MediaSession {
         let (font_w, font_h) = (font.width.max(1) as f32, font.height.max(1) as f32);
         let (w, h) = (w.max(1) as f32, h.max(1) as f32);
         // Small pictures are enlarged as much as the desktop cards do, never more.
-        let scale = image_zoom()
+        let limit = if enlarge { 4.0 } else { image_zoom() };
+        let scale = limit
             .min(max.width as f32 * font_w / w)
             .min(max.height as f32 * font_h / h);
         Some(ratatui::layout::Size::new(
@@ -650,8 +727,117 @@ impl MediaSession {
         ))
     }
 
+    /// Point of the file, in cells from the corner of the picture shown at this size.
+    pub fn cell_of(
+        &self,
+        source: &str,
+        size: ratatui::layout::Size,
+        (x, y): (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let (w, h) = *self.pixels.get(source)?;
+        let (left, top) = self.starts.get(source).copied().unwrap_or_default();
+        let font = self.picker.as_ref()?.font_size();
+        let (font_w, font_h) = (font.width.max(1) as f32, font.height.max(1) as f32);
+        // The picture keeps its shape: it may leave part of the last cells empty.
+        let scale = (size.width as f32 * font_w / w.max(1) as f32)
+            .min(size.height as f32 * font_h / h.max(1) as f32);
+        Some((
+            (x - left as f32) * scale / font_w,
+            (y - top as f32) * scale / font_h,
+        ))
+    }
+
+    /// Darken the picture under these texts (cells from its corner). The terminal paints
+    /// the background of a cell under the picture, so it has to be done in the picture.
+    pub fn shade(
+        &mut self,
+        source: &str,
+        size: ratatui::layout::Size,
+        headroom: u16,
+        texts: &[crate::labels::Block],
+    ) {
+        let (Some((plate, done)), Some(picker)) =
+            (self.plates.get_mut(source), self.picker.as_ref())
+        else {
+            return;
+        };
+        let font = picker.font_size();
+        let (font_w, font_h) = (font.width.max(1) as f32, font.height.max(1) as f32);
+        let (w, h) = (plate.width() as f32, plate.height() as f32);
+        let scale = (size.width as f32 * font_w / w).min(size.height as f32 * font_h / h);
+        let above = (headroom as f32 * font_h / scale) as u32;
+        let mut parts: Vec<[u32; 4]> = texts
+            .iter()
+            .map(|b| {
+                let x = |cells: f32| (cells * font_w / scale).clamp(0.0, w) as u32;
+                let y = |cells: f32| (cells * font_h / scale).clamp(0.0, h) as u32;
+                [
+                    x(b.x as f32 - 0.5),
+                    y(b.y as f32),
+                    x((b.x + b.w) as f32 + 0.5),
+                    y((b.y + b.h) as f32),
+                ]
+            })
+            .collect();
+        if above > 0 {
+            // Darkens nothing: it only tells this picture from the one without rows.
+            parts.push([0, 0, 0, above]);
+        }
+        if parts == *done {
+            return;
+        }
+        let mut pixels = plate.to_rgba8();
+        for &[x0, y0, x1, y1] in &parts {
+            for y in y0..y1.min(pixels.height()) {
+                for x in x0..x1 {
+                    let pixel = pixels.get_pixel_mut(x, y);
+                    for channel in 0..3 {
+                        pixel[channel] = (pixel[channel] as u16 / 5) as u8;
+                    }
+                }
+            }
+        }
+        *done = parts;
+        if above > 0 {
+            let mut taller = image::RgbaImage::new(pixels.width(), pixels.height() + above);
+            image::imageops::replace(&mut taller, &pixels, 0, above as i64);
+            pixels = taller;
+        }
+        let shaded = picker.new_resize_protocol(image::DynamicImage::ImageRgba8(pixels));
+        if let Some((_, shown)) = self.images.iter_mut().find(|(name, _)| name == source) {
+            *shown = shaded;
+        }
+    }
+
     pub fn render_exact(&mut self, frame: &mut Frame, area: ratatui::layout::Rect, source: &str) {
+        self.render_plate(frame, area, 0, source);
+    }
+
+    /// Empty pixels on top of the picture, as `shade` left it.
+    #[cfg(test)]
+    pub fn rows_added(&self, source: &str) -> u32 {
+        let done = self.plates.get(source).map(|plate| plate.1.as_slice());
+        match done.and_then(|parts| parts.last()) {
+            Some(&[0, 0, 0, above]) => above,
+            _ => 0,
+        }
+    }
+
+    /// `headroom`: empty rows that `shade` has put on top of the picture.
+    pub fn render_plate(
+        &mut self,
+        frame: &mut Frame,
+        area: ratatui::layout::Rect,
+        headroom: u16,
+        source: &str,
+    ) {
         self.placed.push((source.to_string(), area));
+        let area = ratatui::layout::Rect::new(
+            area.x,
+            area.y - headroom,
+            area.width,
+            area.height + headroom,
+        );
         // Terminal images cannot overlap: leave out those under the enlarged one.
         if self.zoom.as_ref().is_some_and(|z| z.area.intersects(area)) {
             return;
@@ -671,18 +857,18 @@ impl MediaSession {
     }
 
     fn open_image(&mut self, fname: &str, level: f32) -> Result<StatefulProtocol> {
+        let (image, start) = read_image(fname, level, self.clear_white)?;
+        self.starts.insert(fname.to_string(), start);
+        self.show_image(fname, image)
+    }
+
+    fn show_image(&mut self, fname: &str, image: image::DynamicImage) -> Result<StatefulProtocol> {
         let Some(picker) = self.picker.as_ref() else {
             bail!("picker not ready");
         };
-        let path = media_path(fname)?;
-        let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-        let dyn_img = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .context("guess image format")
-            .and_then(|reader| reader.decode().context("decode image"))?;
         self.pixels
-            .insert(fname.to_string(), (dyn_img.width(), dyn_img.height()));
-        Ok(picker.new_resize_protocol(dim_image(dyn_img, level)))
+            .insert(fname.to_string(), (image.width(), image.height()));
+        Ok(picker.new_resize_protocol(image))
     }
 
     pub fn image_cell_size_for(
@@ -873,5 +1059,18 @@ mod tests {
         assert!(media.hover(Position::new(5, 40), false, screen));
         assert!(media.zoom.is_none());
         assert!(!media.hover(Position::new(5, 40), false, screen));
+
+        // Plates: the mouse passing over does nothing; a click enlarges, another restores.
+        media.clear_white = true;
+        assert!(!media.hover(Position::new(180, 5), false, screen));
+        media.zoom = Some(Zoom {
+            source: "a.png".into(),
+            area: screen,
+            full: true,
+            image: image(),
+        });
+        assert!(!media.hover(Position::new(180, 5), false, screen));
+        assert!(media.hover(Position::new(180, 5), true, screen));
+        assert!(media.zoom.is_none());
     }
 }

@@ -11,7 +11,8 @@ base: official scheduler, deck list, reviews, statistics and AnkiWeb sync. Its o
 > [!WARNING]
 > - **It works on your real cards.** Make a backup first: in Anki, *File › Export › Anki
 >   Collection Package (.colpkg)*.
-> - **Anki and anki-tui cannot be open together.** The collection allows one program at a time.
+> - **Anki and anki-tui cannot be open together.** The collection allows one program at a time. If Anki
+>   is open, anki-tui offers to close it.
 > - **The interface is in English and Italian.** It follows the system language; you can choose one
 >   in the settings (`,`). Rare technical errors are only in English.
 > - It is a personal project, written with the help of an AI assistant (Claude), developed and used on
@@ -71,6 +72,10 @@ terminal's profile, so on your computer it takes the look of your own terminal. 
 | **Mouse** | – | Everywhere |
 | **Undo** | – | `Ctrl+Z`, Anki's own undo |
 | **New cards today** | Permanent deck limit | Also one more or one less, only for today and for that deck |
+| **Deck options** | New cards and reviews per day | Anki's options, with its own names and explanations: presets, limits, steps, order, burying, FSRS with its optimizer, easy days |
+| **While studying** | – | Suspend, bury, flag, mark, delete, and the history of the card |
+| **Import, backups, checks** | – | `.apkg`, `.colpkg` and text files; make and restore backups; check database, media and empty cards |
+| **AnkiConnect** | – | Scripts keep working while anki-tui is open, if you have the add-on |
 | **FSRS Helper** | – | Its tools in a menu, if you have the add-on |
 | **Review heatmap** | – | Under the deck list |
 | **Language** | English | English or Italian, like the system or chosen by you |
@@ -174,6 +179,7 @@ The other settings are in `~/.config/anki-tui/config.sh`, one `NAME=value` per l
 | `ANKI_TUI_SOUNDS` | Folder with the subfolders `again`, `hard`, `good`, `easy`, `graduate`, `suspended`, `finish.deck`. After an answer it plays a random file from the right one | none |
 | `ANKI_TUI_COLORS` | Text colours of the editor, `Name=#rrggbb,Name=#rrggbb` | six colours |
 | `ANKI_TUI_FSRS` | Folder of the FSRS Helper add-on | `addons21/759844606` beside the profile |
+| `ANKI_TUI_CONNECT` | Folder of the AnkiConnect add-on. Empty = off | `addons21/2055492159` beside the profile |
 | `ANKI_TUI_SCALA` | Screen scale used by `--window` | from `kscreen-doctor` |
 
 Font, text colour, background and transparency come from your terminal profile.
@@ -191,7 +197,8 @@ Font, text colour, background and transparency come from your terminal profile.
 | `a` | Add notes (window) |
 | `b` | Search the cards (window) |
 | `s` | Statistics |
-| `o` | Permanent daily limits of the deck |
+| `o` | All the options of the deck: presets, limits, steps, order, FSRS, easy days… see [below](#deck-options) |
+| `c` | Collection: import `.apkg` `.colpkg` `.csv`, backups, checks; see [below](#collection) |
 | `n` / `r` / `Delete` | New deck / rename / delete |
 | `y` | Sync with AnkiWeb |
 | `Ctrl+Z` | Undo |
@@ -212,7 +219,49 @@ Font, text colour, background and transparency come from your terminal profile.
 | `b` | Show this card in the browser (window) |
 | `Ctrl+↑` `Ctrl+↓` | One more / one less new card today |
 | `m` | Play the audio again |
+| `s` / `-` | Suspend / bury the card until tomorrow (`!` / `=`: the whole note) |
+| `f` / `*` | Flag / mark the note |
+| `i` | History of the card |
+| `Delete` | Delete the note, after a question |
 | `d` or `Esc` | Back to the decks |
+
+`f` opens the list of flags; the same flag again removes it. What you suspend, bury or delete comes back with `Ctrl+Z`.
+
+### Deck options
+
+`o` in the deck list. They are Anki's own options, saved where Anki keeps them; the timers and audio settings at the
+end only have an effect in Anki. A dot marks what you changed.
+
+| Key | |
+|---|---|
+| `↑` `↓`, `Page Up` `Page Down` | Choose a row |
+| `Tab` / `Shift+Tab` | Next / previous section |
+| `←` `→` or `Space` | Change a choice or a switch; `Enter` lists the choices |
+| Typing | Changes numbers and texts. Learning steps are written like `30s 10m 2h 1d` |
+| `F1` | Explanation of the row |
+| `F10` | Save, save for the subdecks too, optimize FSRS parameters, make, copy, rename or delete a preset, back to the default value |
+| `Ctrl+S` | Save and close |
+| `Esc` | Close; with unsaved changes it asks first |
+
+A preset is shared: a change counts for **every deck that uses it**, and the first row says how many they are. The limits
+marked *this deck* and *today only* are not shared. `Ctrl+Z` in the deck list undoes a save, unless you deleted a preset.
+
+### Collection
+
+`c` in the deck list.
+
+| Entry | |
+|---|---|
+| **Import a file** | Decks (`.apkg`), whole collections (`.colpkg`) and text (`.csv`, `.tsv`, `.txt`). `↓` chooses among the files found in your download, desktop and document folders. For text you choose note type, deck, separator, and which column goes in which field |
+| **Make a backup now** | In the profile's `backups` folder, like Anki's |
+| **Restore a backup** | Puts the whole collection back as it was. The present one is saved first |
+| **Check the database** | Anki's own check and repair |
+| **Check images and audio** | Unused and missing files. Unused ones go to Anki's trash, from which they can be put back |
+| **Look for empty cards** | Shows how many there are, and deletes them if you confirm |
+
+> [!IMPORTANT]
+> Importing a `.colpkg` and restoring a backup **replace everything**, reviews too. After that anki-tui does not sync until
+> you restart it; do the first sync from Anki, which asks which copy to keep.
 
 ### Editing and adding notes
 
@@ -301,19 +350,20 @@ closes. With a desktop profile, a full upload or download has to be done from An
 - **Text without losses.** The editor reads a field's HTML into pieces and writes back what it does not
   know unchanged, so opening and closing a note does not alter it.
 - **Add-on code is not copied.** The FSRS menu runs the add-on you have installed, with stand-ins for its desktop
-  windows.
+  windows; AnkiConnect works the same way.
 
 | File | |
 |---|---|
 | `src/main.rs`, `src/ui/mod.rs` | Start-up, main loop |
 | `src/ui/decks.rs`, `study.rs`, `face.rs` | Decks, reviews, drawing of the card |
+| `src/ui/preset.rs`, `tools.rs` | Deck options; import, backups and checks |
 | `src/ui/window.rs` | The separate windows |
 | `src/ui/editor.rs`, `rich.rs`, `clipboard.rs` | Editor, formatted text, clipboard |
 | `src/ui/browser.rs`, `widgets.rs` | Browser; menus and forms |
 | `src/lang.rs` | Language: every text has its two versions side by side in the code |
-| `src/media_view.rs` | Pictures and audio |
+| `src/media_view.rs`, `white.rs`, `labels.rs` | Pictures and audio; white paper made transparent and names placed on the picture, for cards with columns |
 | `src/anki_backend.rs` | Connection to the Python process |
-| `scripts/anki_backend.py`, `anki_windows.py` | The Python process |
+| `scripts/anki_backend.py`, `anki_windows.py`, `anki_options.py`, `anki_tools.py` | The Python process |
 | `packaging/`, `install.sh` | Launcher, settings, menu entry, installer |
 
 The Python scripts are compiled into the program: at run time only the `anki` library is needed.
@@ -324,7 +374,9 @@ The Python scripts are compiled into the program: at run time only the `anki` li
   Formulas appear as source text.
 - Cloze-by-cloze reveal and the moving card work with any note type; the finest layout was made
   for cards with one main text and an extra field.
-- No image occlusion editor. No AnkiConnect while anki-tui is open.
+- No image occlusion editor. AnkiConnect, if you have the add-on, answers while anki-tui is open too, except for
+  sync and the commands that move Anki's windows.
+- No statistics graphs and no custom study. Filtered decks can be made from the browser, but not rebuilt or emptied.
 - FSRS Helper's automatic actions (after a sync, after each review) and its statistics are not run.
 - `Ctrl+Shift+C` belongs to Konsole, so cloze is `Alt+C`.
 - Undo history does not pass between Anki and anki-tui.
@@ -333,7 +385,7 @@ The Python scripts are compiled into the program: at run time only the `anki` li
 
 | Problem | |
 |---|---|
-| *“Anki is open…”* | Anki is using the collection: close it. If it is already closed, look for a window of anki-tui still open |
+| *“Anki is open…”* | Anki is using the collection: press `Enter` and anki-tui closes it, then goes on. Without the AnkiConnect add-on, close it yourself. If it is already closed, look for a window of anki-tui still open |
 | `No module named 'anki'` | `./install.sh --venv VERSION`, then set `ANKI_TUI_PYTHON="$HOME/.local/lib/anki-tui/venv/bin/python3"` in `config.sh` if the file already existed |
 | Pictures are made of blocks | Your terminal shows no pictures. Konsole, Kitty and WezTerm do. Inside `tmux` they do not work, and the start takes about three seconds: wait for the deck list before pressing keys |
 | Pictures are blurred on a scaled screen | Start it with `anki-tui --window` |

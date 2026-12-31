@@ -95,6 +95,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Char('o') => {
             if let Some(id) = app.current_deck_id() {
+                if app.store.uses_official_backend() {
+                    return super::preset::open(app, id);
+                }
                 if let Some(deck) = app.store.get_deck(id)? {
                     app.options_field = super::OptionsField::NewPerDay;
                     app.options_new = Input::new(deck.new_per_day.to_string());
@@ -113,9 +116,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.modal_input = Input::new(deck.name.clone());
             }
         }
+        KeyCode::Char('c') if app.store.uses_official_backend() => super::tools::open(app),
         KeyCode::Char(',') => {
-            app.modal = Modal::Settings;
-            app.settings = super::widgets::language_menu();
+            app.modal = Modal::Popup;
+            app.popup = super::widgets::Popup::Menu(super::widgets::language_menu());
         }
         // `d` (Decks) and `f` do nothing here: a joystick sends them.
         KeyCode::Delete => {

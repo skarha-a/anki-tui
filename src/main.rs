@@ -3,12 +3,14 @@ mod lang;
 
 mod anki_backend;
 mod db;
+mod labels;
 mod media_import;
 mod media_view;
 mod models;
 mod scheduler;
 mod sync;
 mod ui;
+mod white;
 
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -28,19 +30,13 @@ fn main() -> Result<()> {
     if let Some(target) = Target::parse(&arguments) {
         return ui::window::run(target);
     }
-    let store = Store::open_default().context("failed to open collection database")?;
-    let scheduler = Scheduler::new();
-    let mut app = App::new(store, scheduler).map_err(|error| {
-        let text = format!("{error:#}");
-        if text.contains("already open") || text.contains("locked") {
-            anyhow::anyhow!(tr!(
-                "Anki è aperto e sta usando la collezione: chiudilo e rilancia anki-tui",
-                "Anki is open and is using the collection: close it and start anki-tui again"
-            ))
-        } else {
-            error
-        }
-    })?;
+    let mut app = match open_app() {
+        Err(error) if in_use(&error) => match take_over()? {
+            Some(app) => app,
+            None => return Ok(()),
+        },
+        opened => opened?,
+    };
 
     let mut terminal = enter_terminal();
     // Query Kitty/Sixel/etc. once; may briefly touch stdin before the event loop.
@@ -54,6 +50,60 @@ fn main() -> Result<()> {
         eprintln!("{error}");
     }
     result
+}
+
+fn open_app() -> Result<App> {
+    let store = Store::open_default().context("failed to open collection database")?;
+    App::new(store, Scheduler::new())
+}
+
+fn in_use(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains("already open") || text.contains("locked")
+}
+
+/// Anki has the collection. Ask, close Anki in the normal way (it saves, and syncs if it is
+/// set to), wait for it and open. None: the user prefers to keep Anki.
+fn take_over() -> Result<Option<App>> {
+    use std::io::Write;
+    print!(
+        "\n  {}\n\n  {}\n  {}\n\n  ",
+        tr!(
+            "Anki è aperto e usa la collezione. Chiudo Anki e continuo?",
+            "Anki is open and is using the collection. Close Anki and continue?"
+        ),
+        tr!("Invio      chiudi Anki", "Enter      close Anki"),
+        tr!("n, Invio   lascialo aperto", "n, Enter   keep it open"),
+    );
+    stdout().flush()?;
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer)? == 0 || !answer.trim().is_empty() {
+        return Ok(None);
+    }
+    match anki_backend::close_desktop() {
+        Ok(()) => println!(
+            "  {}",
+            tr!("Aspetto che Anki finisca…", "Waiting for Anki to finish…")
+        ),
+        Err(error) => println!(
+            "  {}\n  {}",
+            trf!(
+                "Non riesco a chiuderlo io: {error:#}",
+                "I cannot close it: {error:#}"
+            ),
+            tr!(
+                "Chiudilo tu: appena è chiuso continuo da solo (Ctrl+C per uscire).",
+                "Close it yourself: I go on as soon as it is closed (Ctrl+C to leave)."
+            )
+        ),
+    }
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        match open_app() {
+            Err(error) if in_use(&error) => {}
+            opened => return opened.map(Some),
+        }
+    }
 }
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {

@@ -224,6 +224,30 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// Lines of at most `width` characters, broken at spaces.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let last = lines.last_mut().expect("never empty");
+        if last.is_empty() {
+            last.push_str(word);
+        } else if last.chars().count() + 1 + word.chars().count() <= width {
+            last.push(' ');
+            last.push_str(word);
+        } else {
+            lines.push(word.into());
+        }
+    }
+    lines
+}
+
+/// The same, keeping the spaces at the start.
+pub fn wrap_indented(text: &str, width: usize) -> Vec<String> {
+    let indent = &text[..text.len() - text.trim_start().len()];
+    let lines = wrap(text, width.saturating_sub(indent.len()).max(1));
+    lines.iter().map(|l| format!("{indent}{l}")).collect()
+}
+
 pub fn help_text() -> String {
     [
         tr!("Mazzi", "Decks"),
@@ -254,8 +278,12 @@ pub fn help_text() -> String {
             "  Ctrl+↑ / ↓    new cards today +1 / -1, only this deck"
         ),
         tr!(
-            "  o             limiti giornalieri permanenti (preset)",
-            "  o             permanent daily limits (preset)"
+            "  o             tutte le opzioni del mazzo, FSRS compreso",
+            "  o             all the options of the deck, FSRS too"
+        ),
+        tr!(
+            "  c             collezione: importa, backup, controlli",
+            "  c             collection: import, backups, checks"
         ),
         tr!(
             "  ,             impostazioni: lingua",
@@ -290,6 +318,22 @@ pub fn help_text() -> String {
         tr!(
             "  b             mostra la carta nel browser (finestra)",
             "  b             show the card in the browser (window)"
+        ),
+        tr!(
+            "  s / -         sospendi / rimanda a domani la carta",
+            "  s / -         suspend / bury the card until tomorrow"
+        ),
+        tr!(
+            "  ! / =         lo stesso, per tutta la nota",
+            "  ! / =         the same, for the whole note"
+        ),
+        tr!(
+            "  f / *         bandierina / segna la nota",
+            "  f / *         flag / mark the note"
+        ),
+        tr!(
+            "  i / Canc      storia della carta / elimina la nota",
+            "  i / Del       card history / delete the note"
         ),
         tr!(
             "  Ctrl+↑ / ↓    nuove carte di oggi +1 / -1",
