@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::labels::{self, Side};
 use crate::media_view::MediaSession;
-use crate::models::{CardFace, FaceBlock, FaceColumn, FaceRun};
+use crate::models::{CardFace, FaceBlock, FaceColumn, FaceRow, FaceRun};
 
 pub const BLACK: Color = Color::Rgb(0, 0, 0);
 /// Text and background are the terminal's own, so its theme and transparency apply.
@@ -119,6 +119,11 @@ enum Item {
     },
     /// (x offset, width, items)
     Columns(Vec<(u16, u16, Vec<Item>)>),
+    /// A table: every cell at its (x, y).
+    Grid {
+        size: Size,
+        cells: Vec<(u16, u16, Vec<Item>)>,
+    },
     /// A picture with its names on it, at (x, y) from the corner of the whole.
     Plate {
         source: String,
@@ -141,6 +146,7 @@ fn height(items: &[Item]) -> u16 {
             Item::Image { size, .. } => size.height,
             Item::Plate { whole, .. } => whole.height,
             Item::Columns(columns) => columns.iter().map(|c| height(&c.2)).max().unwrap_or(0),
+            Item::Grid { size, .. } => size.height,
         })
         .fold(0u16, u16::saturating_add)
 }
@@ -153,6 +159,7 @@ fn width(items: &[Item]) -> u16 {
             Item::Image { size, .. } => size.width,
             Item::Plate { whole, .. } => whole.width,
             Item::Columns(columns) => columns.iter().map(|c| c.0 + c.1).max().unwrap_or(0),
+            Item::Grid { size, .. } => size.width,
         })
         .max()
         .unwrap_or(0)
@@ -331,6 +338,22 @@ impl Builder<'_> {
                 FaceBlock::Separator => {
                     items.push(Item::Line(Line::styled("─".repeat(max as usize), fg(LINE))))
                 }
+                FaceBlock::Table { columns, rows } => {
+                    let start = top + height(&items);
+                    let grid = match columns {
+                        0 | 1 => None,
+                        _ => self.table(*columns, rows, max, start),
+                    };
+                    if let Some(grid) = grid {
+                        items.push(grid);
+                    } else {
+                        // One column, or no room for more: one cell under the other.
+                        for cell in rows.iter().flat_map(|row| &row.cells) {
+                            let start = top + height(&items);
+                            items.extend(self.items(&cell.blocks, max, start));
+                        }
+                    }
+                }
                 FaceBlock::Columns { columns } if self.plate(columns, max, &mut items) => {}
                 FaceBlock::Columns { columns } => {
                     // Desktop template: 20% text, 50% image, 20% text.
@@ -396,6 +419,184 @@ impl Builder<'_> {
             }
         }
         items
+    }
+}
+
+/// Paragraph lengths and longest word of a cell, to share out the width of a table.
+fn measure(blocks: &[FaceBlock]) -> (Vec<u16>, u16) {
+    let (mut lengths, mut word) = (Vec::new(), 0);
+    for block in blocks {
+        match block {
+            FaceBlock::Text { runs } => {
+                let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                let wide = |t: &str| {
+                    t.chars()
+                        .map(|c| c.width().unwrap_or(0) as u16)
+                        .sum::<u16>()
+                };
+                lengths.push(wide(&text));
+                word = word.max(text.split(' ').map(wide).max().unwrap_or(0));
+            }
+            _ => lengths.push(1),
+        }
+    }
+    (lengths, word)
+}
+
+fn has_image(blocks: &[FaceBlock]) -> bool {
+    blocks.iter().any(|b| matches!(b, FaceBlock::Image { .. }))
+}
+
+/// Space between the columns of a table.
+const GAP: u16 = 3;
+
+/// Column widths: at least the longest word, then every free cell goes where it makes
+/// the table shorter. None when not even the words fit.
+fn column_widths(columns: usize, rows: &[FaceRow], max: u16) -> Option<Vec<u16>> {
+    let mut widths = vec![3u16; columns];
+    let mut wanted = vec![3u16; columns];
+    let mut picture = vec![false; columns];
+    let mut texts: Vec<Vec<(usize, Vec<u16>)>> = Vec::new();
+    for row in rows {
+        let mut line = Vec::new();
+        for cell in row.cells.iter().filter(|c| c.width == 1) {
+            let (lengths, word) = measure(&cell.blocks);
+            widths[cell.column] = widths[cell.column].max(word);
+            let longest = lengths.iter().copied().max().unwrap_or(0);
+            wanted[cell.column] = wanted[cell.column].max(longest);
+            picture[cell.column] |= has_image(&cell.blocks);
+            line.push((cell.column, lengths));
+        }
+        texts.push(line);
+    }
+    let gaps = GAP * (columns as u16).saturating_sub(1);
+    let free = max.checked_sub(gaps)?;
+    for (column, _) in picture.iter().enumerate().filter(|(_, p)| **p) {
+        let share = (free / 5).clamp(10, 40);
+        widths[column] = widths[column].max(share);
+        wanted[column] = widths[column];
+    }
+    let mut used: u16 = widths.iter().sum();
+    if used > free {
+        return None;
+    }
+    while used < free {
+        // Rows of text saved by one more cell, for the tallest cells above all.
+        let mut weight = vec![0f32; columns];
+        for line in &texts {
+            let tall: Vec<(f32, f32)> = line
+                .iter()
+                .map(|(column, lengths)| {
+                    let w = widths[*column] as f32;
+                    lengths.iter().fold((0.0, 0.0), |(rows, saved), l| {
+                        let l = *l as f32;
+                        let less = if l > w { l / w - l / (w + 1.0) } else { 0.0 };
+                        (rows + (l / w).max(1.0), saved + less)
+                    })
+                })
+                .collect();
+            let most = tall.iter().map(|t| t.0).fold(1.0, f32::max);
+            for ((column, _), (rows, saved)) in line.iter().zip(tall) {
+                weight[*column] += saved * (rows / most).powi(3);
+            }
+        }
+        let next = (0..columns)
+            .filter(|c| widths[*c] < wanted[*c])
+            .max_by(|a, b| weight[*a].total_cmp(&weight[*b]));
+        let Some(next) = next else { break };
+        widths[next] += 1;
+        used += 1;
+    }
+    Some(widths)
+}
+
+impl Builder<'_> {
+    /// Sizes come from the finished table: nothing moves while its clozes open.
+    fn table(&mut self, columns: usize, rows: &[FaceRow], max: u16, top: u16) -> Option<Item> {
+        let widths = column_widths(columns, rows, max)?;
+        let starts: Vec<u16> = widths
+            .iter()
+            .scan(0, |x, w| {
+                let start = *x;
+                *x += w + GAP;
+                Some(start)
+            })
+            .collect();
+        let span = |column: usize, width: usize| {
+            let last = (column + width).min(columns) - 1;
+            starts[last] + widths[last] - starts[column]
+        };
+        let finished = |cap: u16, blocks: &[FaceBlock], w: u16| {
+            let mut open = Builder {
+                revealed: usize::MAX,
+                placeholder: None,
+                focus: None,
+                image_height: cap,
+                ..*self
+            };
+            height(&open.items(blocks, w, 0))
+        };
+        // Text first: the pictures are as tall as the rows beside them.
+        let mut tall = vec![1u16; rows.len()];
+        // Between two rows: the line of the headers, or an empty one.
+        const BETWEEN: u16 = 1;
+        for (r, row) in rows.iter().enumerate() {
+            for cell in row.cells.iter().filter(|c| c.height == 1) {
+                if !has_image(&cell.blocks) {
+                    let h = finished(
+                        self.image_height,
+                        &cell.blocks,
+                        span(cell.column, cell.width),
+                    );
+                    tall[r] = tall[r].max(h);
+                }
+            }
+        }
+        let mut caps = std::collections::HashMap::new();
+        for (r, row) in rows.iter().enumerate() {
+            for (i, cell) in row.cells.iter().enumerate() {
+                let end = (r + cell.height).min(rows.len());
+                if cell.height == 1 && !has_image(&cell.blocks) {
+                    continue;
+                }
+                let gaps = BETWEEN * (end - 1 - r) as u16;
+                let beside = tall[r..end].iter().sum::<u16>() + gaps;
+                let pictures = cell
+                    .blocks
+                    .iter()
+                    .filter(|b| matches!(b, FaceBlock::Image { .. }))
+                    .count()
+                    .max(1) as u16;
+                let cap = (beside.max(12) / pictures).clamp(4, self.image_height.max(4));
+                caps.insert((r, i), cap);
+                let h = finished(cap, &cell.blocks, span(cell.column, cell.width));
+                tall[end - 1] += h.saturating_sub(beside);
+            }
+        }
+        let whole_w = starts[columns - 1] + widths[columns - 1];
+        let mut cells = Vec::new();
+        let mut y = 0;
+        for (r, row) in rows.iter().enumerate() {
+            for (i, cell) in row.cells.iter().enumerate() {
+                let cap = caps.get(&(r, i)).copied().unwrap_or(self.image_height);
+                let cap = std::mem::replace(&mut self.image_height, cap);
+                let inside = self.items(&cell.blocks, span(cell.column, cell.width), top + y);
+                self.image_height = cap;
+                cells.push((starts[cell.column], y, inside));
+            }
+            y += tall[r];
+            if r + 1 < rows.len() {
+                if row.rule {
+                    let rule = Line::styled("─".repeat(whole_w as usize), fg(ACCENT));
+                    cells.push((0, y, vec![Item::Line(rule)]));
+                }
+                y += BETWEEN;
+            }
+        }
+        Some(Item::Grid {
+            size: Size::new(whole_w, y),
+            cells,
+        })
     }
 }
 
@@ -681,6 +882,11 @@ fn draw_items(
                     draw_items(frame, media, items, x + dx, row, clip);
                 }
             }
+            Item::Grid { cells, .. } => {
+                for (dx, dy, items) in cells {
+                    draw_items(frame, media, items, x + dx, row + *dy as i32, clip);
+                }
+            }
             _ => {}
         }
         row += h;
@@ -726,6 +932,14 @@ pub fn is_atlas(face: &CardFace) -> bool {
     has_columns(&face.front) || has_columns(&face.answer_front)
 }
 
+/// A card laid out as a table with headers: it needs more width than the others.
+fn is_table(face: &CardFace) -> bool {
+    [&face.front, &face.answer_front]
+        .iter()
+        .flat_map(|blocks| blocks.iter())
+        .any(|b| matches!(b, FaceBlock::Table { columns, .. } if *columns > 2))
+}
+
 /// Image sources used by the face, each once.
 pub fn sources(face: &CardFace) -> Vec<String> {
     fn walk(blocks: &[FaceBlock], out: &mut Vec<String>) {
@@ -735,6 +949,10 @@ pub fn sources(face: &CardFace) -> Vec<String> {
                     out.push(source.clone())
                 }
                 FaceBlock::Columns { columns } => columns.iter().for_each(|c| walk(&c.blocks, out)),
+                FaceBlock::Table { rows, .. } => rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .for_each(|c| walk(&c.blocks, out)),
                 _ => {}
             }
         }
@@ -760,14 +978,23 @@ pub fn draw(
     let clip = Rect::new(area.x + 2, area.y + 1, area.width - 4, area.height - 2);
     // A plate needs the whole screen; the other cards stay in the central squares.
     let atlas = is_atlas(face);
-    let home = if atlas { clip } else { center_box(clip) };
+    let table = !atlas && is_table(face);
+    let home = if atlas {
+        clip
+    } else if table {
+        // Still in the middle, but as wide as the columns need.
+        let center = center_box(clip);
+        super::common::centered(clip, center.width.max(clip.width.min(200)), center.height)
+    } else {
+        center_box(clip)
+    };
     let answer_blocks = if face.answer_front.is_empty() {
         &face.front
     } else {
         &face.answer_front
     };
     // Question on the left, notes on the right; alone, it gets the whole width.
-    let side_by_side = !atlas && !face.extra.is_empty() && home.width >= 80;
+    let side_by_side = !atlas && !table && !face.extra.is_empty() && home.width >= 80;
     let gap = 4;
     // The card takes at most 85% of the squares: the rest is room to move.
     let roomy = |n: u16| {
@@ -850,6 +1077,18 @@ pub fn draw(
             cap.1 = cap.1.saturating_sub(over.1).max(8);
             full = layout(media, true, 0, cap);
         }
+    } else if table {
+        // The table alone decides the size of its pictures; the notes have their page.
+        cap.1 = clip.height;
+        full = layout(media, true, 0, cap);
+        while height(&full.0) > box_h && cap.0 > 12 {
+            cap.0 = (cap.0 * 4 / 5).max(12);
+            full = layout(media, true, 0, cap);
+        }
+        while height(&full.1) > clip.height && cap.1 > clip.height / 4 {
+            cap.1 = (cap.1 * 4 / 5).max(clip.height / 4);
+            full = layout(media, true, 0, cap);
+        }
     } else {
         while full.2 > box_h && cap.0 > box_h / 3 {
             cap = [(cap.0 * 9 / 10).max(box_h / 3); 2].into();
@@ -873,7 +1112,27 @@ pub fn draw(
     } else {
         layout(media, false, state.revealed, cap)
     };
-    let tallest = full_total.max(total).min(clip.height);
+    state.overflow = total.saturating_sub(clip.height);
+    state.page = 0;
+    let pages = atlas && state.overflow > 0 || table;
+    if pages && !back.is_empty() && height(&front) <= clip.height {
+        state.page = height(&front) + 1;
+        state.overflow = state.overflow.max(state.page);
+    }
+    if !answer {
+        if let Some(focus) = focus.filter(|_| state.overflow > 0) {
+            state.scroll = state.scroll.max(focus.saturating_sub(clip.height));
+        }
+    }
+    state.scroll = state.scroll.min(state.overflow);
+
+    // The two pages of a table: the first has the grades under it, wherever it is.
+    let first_page = table && question_h <= clip.height && state.scroll < state.page.max(1);
+    let tallest = if first_page {
+        question_h
+    } else {
+        full_total.max(total).min(clip.height)
+    };
     // Side by side the grades sit under the question, otherwise under the whole card.
     let bar_after = if side_by_side { question_h } else { tallest };
     let block_h = tallest.max(bar_after + BAR.height);
@@ -884,25 +1143,12 @@ pub fn draw(
         .min((clip.bottom() + BAR.height).saturating_sub(block_h));
     let top = top.max(clip.y);
     state.bar = Position::new(x, (top + bar_after).min(clip.bottom()) + 1);
-
-    state.overflow = total.saturating_sub(clip.height);
-    state.page = 0;
-    if atlas && state.overflow > 0 && !back.is_empty() && height(&front) <= clip.height {
-        state.page = height(&front) + 1;
-        state.overflow = state.overflow.max(state.page);
-    }
-    if !answer {
-        if let Some(focus) = focus.filter(|_| state.overflow > 0) {
-            state.scroll = state.scroll.max(focus.saturating_sub(clip.height));
-        }
-    }
-    state.scroll = state.scroll.min(state.overflow);
     let y = top as i32 - state.scroll as i32;
 
     draw_items(frame, media, &front, x, y, clip);
     if side_by_side {
         draw_items(frame, media, &back, x + question_w + gap, y, clip);
-    } else if !back.is_empty() {
+    } else if !back.is_empty() && !first_page {
         let y = y + height(&front) as i32 + 1;
         // Notes narrower than the question are centred under it (atlas).
         let shift = if atlas {
@@ -1000,6 +1246,83 @@ mod tests {
         }
     }
 
+    fn table() -> CardFace {
+        let cell = |column: usize, text: &str, cloze: i32| crate::models::FaceCell {
+            column,
+            width: 1,
+            height: 1,
+            blocks: vec![FaceBlock::Text {
+                runs: vec![run(text, cloze)],
+            }],
+        };
+        let row = |rule, cells| FaceRow { rule, cells };
+        let long = "MOLTE parole che vanno a capo dentro la loro colonna senza uscire mai FINE";
+        CardFace {
+            front: vec![FaceBlock::Table {
+                columns: 3,
+                rows: vec![
+                    row(
+                        true,
+                        vec![
+                            cell(0, "NOME", -1),
+                            cell(1, "ORIGINE", -1),
+                            cell(2, "AZIONE", -1),
+                        ],
+                    ),
+                    row(
+                        false,
+                        vec![cell(0, "primo", -1), cell(1, "ALFA", 0), cell(2, long, 1)],
+                    ),
+                    row(
+                        false,
+                        vec![
+                            cell(0, "secondo", -1),
+                            cell(1, "BETA", 2),
+                            cell(2, "GAMMA", 3),
+                        ],
+                    ),
+                ],
+            }],
+            extra: vec![FaceBlock::Text {
+                runs: vec![run("NOTA", -1)],
+            }],
+            clozes: 4,
+            ..CardFace::default()
+        }
+    }
+
+    #[test]
+    fn tables_keep_their_columns() {
+        for w in [60u16, 90, 200] {
+            let at = |s: &str, word: &str| {
+                let cells: Vec<char> = s.chars().collect();
+                let word: Vec<char> = word.chars().collect();
+                let i = cells.windows(word.len()).position(|c| c == word);
+                let i = i.unwrap_or_else(|| panic!("{word:?} {w}")) as u16;
+                (i % w, i / w)
+            };
+            let (covered, _) = screen(&table(), false, 0, w, 40);
+            assert_eq!(covered.matches("[...]").count(), 4);
+            let (s, state) = screen(&table(), true, 0, w, 40);
+            assert!(
+                at(&s, "ORIGINE").0 == at(&s, "ALFA").0 && at(&s, "ALFA").0 == at(&s, "BETA").0
+            );
+            assert!(
+                at(&s, "AZIONE").0 == at(&s, "MOLTE").0 && at(&s, "MOLTE").0 == at(&s, "GAMMA").0
+            );
+            assert_eq!(at(&s, "primo").1, at(&s, "ALFA").1);
+            assert_eq!(at(&s, "secondo").1, at(&s, "GAMMA").1);
+            for word in ["primo", "secondo", "AZIONE"] {
+                assert_eq!(at(&s, word), at(&covered, word));
+            }
+            // The notes are on the next page.
+            assert!(!s.contains("NOTA") && state.page > 0);
+        }
+        // Too narrow for columns: everything is still there.
+        let (s, _) = screen(&table(), true, 0, 22, 60);
+        assert!(s.contains("ALFA") && s.contains("GAMMA"));
+    }
+
     #[test]
     fn long_card_scrolls() {
         let long = CardFace {
@@ -1087,6 +1410,60 @@ mod tests {
             state = next;
         }
         assert!(places.len() > 40);
+    }
+
+    /// Draws the faces of ANKI_TUI_FACES (a JSON list) at several window sizes: every
+    /// cloze must be there, and opening them must not move the headers.
+    #[test]
+    #[ignore]
+    fn faces_from_file() {
+        let path = std::env::var("ANKI_TUI_FACES").unwrap();
+        let faces: Vec<CardFace> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for (i, face) in faces.iter().enumerate() {
+            let mut media = MediaSession::for_test();
+            media.prepare_face((i as i64, false), &sources(face), false, "");
+            for (w, h) in [(384u16, 98u16), (190, 48), (120, 40)] {
+                let mut state = FaceState::default();
+                let mut heads = Vec::new();
+                for answer in [false, true] {
+                    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    let mut seen = Vec::new();
+                    terminal
+                        .draw(|f| {
+                            media.begin_frame();
+                            draw(f, f.area(), face, answer, &mut state, &mut media);
+                            seen = f.buffer_mut().content.clone();
+                        })
+                        .unwrap();
+                    let rows: Vec<String> = seen
+                        .chunks(w as usize)
+                        .map(|r| {
+                            r.iter()
+                                .map(|c| {
+                                    if c.symbol().len() > 9 {
+                                        "#"
+                                    } else {
+                                        c.symbol()
+                                    }
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    heads.push(rows.iter().position(|r| r.contains("ORIGINE")));
+                    let covered = rows.concat().matches("[...]").count();
+                    println!(
+                        "{i} {w}x{h} {answer} coperti={covered}/{} scorre={} pagina={}",
+                        face.clozes, state.overflow, state.page
+                    );
+                    if std::env::var("ANKI_TUI_SHOW").is_ok_and(|n| n == i.to_string()) {
+                        rows.iter().for_each(|r| println!("{}", r.trim_end()));
+                    }
+                }
+                if heads[0] != heads[1] {
+                    println!("SPOSTATA {i} {w}x{h} {heads:?}");
+                }
+            }
+        }
     }
 
     /// Every plate of the real labels file, at several window sizes: the picture and all

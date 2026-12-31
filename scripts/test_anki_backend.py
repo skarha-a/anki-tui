@@ -235,6 +235,34 @@ class PreviewCardTests(unittest.TestCase):
         self.assertNotIn("draft-tag", saved.string_tags())
 
 
+class TableTests(unittest.TestCase):
+    def test_cells_keep_their_column_under_a_tall_one(self):
+        face, clozes = anki_backend.parse_face(
+            """<table><tr><td style="border-bottom: 1px solid red">A</td><td>B</td><td>C</td></tr>
+            <tr><td>x</td><td><span class="cloze">one<br>two</span></td>
+            <td rowspan="2"><span class="cloze"><img src="p.png"></span></td></tr>
+            <tr><td>y</td><td><span class="cloze">three</span></td></tr>
+            <tr><td>z</td><td></td><td>last</td></tr></table>after""",
+            False,
+        )
+        table, after = face["front"]
+        self.assertEqual((table["kind"], table["columns"], clozes), ("table", 3, 3))
+        self.assertEqual([row["rule"] for row in table["rows"]], [True, False, False, False])
+        self.assertEqual(
+            [[cell["column"] for cell in row["cells"]] for row in table["rows"]],
+            [[0, 1, 2], [0, 1, 2], [0, 1], [0, 1, 2]],
+        )
+        tall = table["rows"][1]["cells"][2]
+        self.assertEqual((tall["height"], tall["blocks"][0]["source"]), (2, "p.png"))
+        self.assertEqual(len(table["rows"][1]["cells"][1]["blocks"]), 2)
+        self.assertEqual(after["runs"][0]["text"], "after")
+
+    def test_inherited_colour(self):
+        value = '<span style="color: red">a <b style="color: inherit;">b</b></span>'
+        runs = anki_backend.parse_face(value, False)[0]["front"][0]["runs"]
+        self.assertEqual([(r["color"], r["bold"]) for r in runs], [("red", False), ("red", True)])
+
+
 class NewLimitTest(unittest.TestCase):
     def test_today_only_and_through_subdecks(self):
         import tempfile

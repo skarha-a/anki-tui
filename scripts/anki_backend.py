@@ -481,7 +481,7 @@ class FaceParser(HTMLParser):
             or css.get("display") == "none"
         )
         frame = {"tag": tag, "style": self.style, "sink": self.sink, "cloze": self.cloze,
-                 "hidden": hidden, "columns": None}
+                 "hidden": hidden, "columns": None, "table": None}
         self.stack.append(frame)
         if hidden:
             self.skip += 1
@@ -505,6 +505,19 @@ class FaceParser(HTMLParser):
                 parent.append(column)
                 self.sink = column["blocks"]
                 frame["in_column"] = True
+        if tag == "table" and self.sink is not None:
+            block = {"kind": "table", "columns": 0, "rows": []}
+            self.sink.append(block)
+            # Columns still taken by a taller cell of the rows above: column -> rows left.
+            frame["table"] = {"block": block, "taken": {}}
+        elif tag in ("tr", "td", "th"):
+            table = next((f["table"] for f in reversed(self.stack[:-1]) if f["table"]), None)
+            if table and tag == "tr":
+                self.table_row(table)
+            elif table:
+                self.newline()
+                self.sink = self.table_cell(table, attrs, css)
+                frame["in_cell"] = True
         if tag == "span" and "cloze" in classes and self.cloze < 0:
             self.cloze = self.clozes
             self.clozes += 1
@@ -518,7 +531,7 @@ class FaceParser(HTMLParser):
         if tag == "font" and attrs.get("color"):
             style["color"] = attrs["color"]
         for key, name in (("color", "color"), ("background-color", "background")):
-            if css.get(key):
+            if css.get(key, "inherit") != "inherit":
                 style[name] = css[key]
         weight = css.get("font-weight", "")
         if weight:
@@ -530,8 +543,32 @@ class FaceParser(HTMLParser):
         self.style = style
         if tag == "li" and not any(f.get("in_column") for f in self.stack):
             self.append("\u2022 ")
-        elif tag in ("td", "th") and self.runs:
+        elif tag in ("td", "th") and self.runs and not frame.get("in_cell"):
             self.append(" \u2502 ")
+
+    @staticmethod
+    def table_row(table: dict) -> None:
+        table["taken"] = {col: left - 1 for col, left in table["taken"].items() if left > 1}
+        table["block"]["rows"].append({"rule": False, "cells": []})
+
+    def table_cell(self, table: dict, attrs: dict, css: dict) -> list:
+        rows, taken = table["block"]["rows"], table["taken"]
+        if not rows:
+            self.table_row(table)
+        number = lambda name: int(attrs[name]) if attrs.get(name, "").isdigit() else 1
+        used = [cell["column"] + cell["width"] for cell in rows[-1]["cells"]]
+        column = max(used, default=0)
+        while column in taken:
+            column += 1
+        cell = {"column": column, "width": max(number("colspan"), 1),
+                "height": max(number("rowspan"), 1), "blocks": []}
+        rows[-1]["cells"].append(cell)
+        if cell["height"] > 1:
+            taken.update({column + i: cell["height"] for i in range(cell["width"])})
+        if css.get("border-bottom", "none").split()[0] not in ("none", "0", "0px"):
+            rows[-1]["rule"] = True
+        table["block"]["columns"] = max(table["block"]["columns"], column + cell["width"])
+        return cell["blocks"]
 
     # Cells stay on their row's line.
     LINE_TAGS = LINE_TAGS - {"td"}
@@ -725,6 +762,10 @@ def face_text(blocks: list[dict], covered: bool) -> str:
     for block in blocks:
         if block["kind"] == "columns":
             lines += [face_text(column["blocks"], covered) for column in block["columns"]]
+        elif block["kind"] == "table":
+            for row in block["rows"]:
+                cells = (face_text(cell["blocks"], covered) for cell in row["cells"])
+                lines.append(" \u2502 ".join(" ".join(cell.split("\n")) for cell in cells if cell))
         elif block["kind"] == "image":
             lines.append("[immagine]")
         elif block["kind"] == "text":

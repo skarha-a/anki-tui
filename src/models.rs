@@ -52,6 +52,23 @@ pub enum FaceBlock {
     Blank { cloze: i32 },
     Separator,
     Columns { columns: Vec<FaceColumn> },
+    Table { columns: usize, rows: Vec<FaceRow> },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FaceRow {
+    /// A line under the row (headers).
+    pub rule: bool,
+    pub cells: Vec<FaceCell>,
+}
+
+/// `width` and `height` count columns and rows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FaceCell {
+    pub column: usize,
+    pub width: usize,
+    pub height: usize,
+    pub blocks: Vec<FaceBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

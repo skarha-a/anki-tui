@@ -485,4 +485,30 @@ mod tests {
             }
         });
     }
+
+    /// ANKI_TUI_WHITE_LIST=file with one path per line, ANKI_TUI_WHITE_OUT=dir: saves the
+    /// cleaned pictures and prints where each one starts in the original.
+    #[test]
+    #[ignore]
+    fn export_list() {
+        let out = std::path::PathBuf::from(std::env::var("ANKI_TUI_WHITE_OUT").unwrap());
+        let level = std::env::var("ANKI_TUI_WHITE_LEVEL").map_or(0.68, |l| l.parse().unwrap());
+        let list = std::fs::read_to_string(std::env::var("ANKI_TUI_WHITE_LIST").unwrap()).unwrap();
+        let files: Vec<&str> = list.lines().collect();
+        std::thread::scope(|scope| {
+            for part in files.chunks(files.len().div_ceil(8)) {
+                let out = &out;
+                scope.spawn(move || {
+                    for file in part {
+                        let image = image::open(file).unwrap().into_rgba8();
+                        let name = std::path::Path::new(file).file_name().unwrap();
+                        let (result, (x, y)) = clear_at(&image, level).unwrap_or((image, (0, 0)));
+                        let (w, h) = result.dimensions();
+                        result.save(out.join(name)).unwrap();
+                        println!("PLATE {} {x} {y} {w} {h}", name.to_string_lossy());
+                    }
+                });
+            }
+        });
+    }
 }
