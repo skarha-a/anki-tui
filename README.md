@@ -46,6 +46,18 @@ terminal's profile, so on your computer it takes the look of your own terminal. 
 |---|---|
 | ![A cloze card with a picture and one gap still covered](docs/screenshots/question.webp) | ![The same card with the answer, the extra field, the tags and Again, Hard, Good, Easy](docs/screenshots/answer.webp) |
 
+**Deck options.** Press `o`: Anki's own options, each with its explanation. `F10` has the commands for presets and FSRS:
+
+| Options | Commands |
+|---|---|
+| ![The options of a deck by section, with the explanation of the chosen row at the bottom](docs/screenshots/options.webp) | ![A menu over the options: save, optimize the FSRS parameters, new, copy and rename preset, default value](docs/screenshots/options-menu.webp) |
+
+**Collection and card history.** Press `c` in the deck list, `i` while studying:
+
+| Collection | Card info |
+|---|---|
+| ![Menu with import, backup, restore, and the checks of database, media and empty cards](docs/screenshots/collection.webp) | ![Dates, interval, stability and difficulty of a card, then the list of its reviews](docs/screenshots/card-info.webp) |
+
 **Editor.** Press `e` while studying: the note opens in a second window, here placed beside the first by a tiling window manager:
 
 ![On the left the card being studied, on the right the editor with formatting bar, fields, picture and tags](docs/screenshots/editor.webp)
